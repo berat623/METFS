@@ -77,18 +77,12 @@
     </div>
   </header>
 
-  <!-- 3. Right Action Buttons (Wind Arrows, Theme Toggle, Refresh) -->
+  <!-- 3. Right Action Buttons (Minimal: Refresh + Settings) -->
   <aside id="right-fabs" class="right-fabs hidden">
-    <button id="fab-wind" class="small-fab active" aria-label="Rüzgar oklarını aç/kapat" title="Rüzgar oklarını aç/kapat">
-      <span class="material-symbols-rounded">air</span>
-    </button>
-    <button id="fab-theme" class="small-fab primary-icon" aria-label="Temayı değiştir" title="Koyu / Beyaz tema">
-      <span id="fab-theme-icon" class="material-symbols-rounded">dark_mode</span>
-    </button>
     <button id="fab-refresh" class="small-fab" aria-label="Yenile" title="Verileri yenile">
       <span class="material-symbols-rounded">refresh</span>
     </button>
-    <button id="fab-settings" class="small-fab" aria-label="Ayarlar" title="Harita ve görünüm ayarları">
+    <button id="fab-settings" class="small-fab primary-icon" aria-label="Ayarlar" title="Harita ve görünüm ayarları">
       <span class="material-symbols-rounded">settings</span>
     </button>
   </aside>
@@ -100,15 +94,8 @@
   <section id="bottom-stack" class="bottom-stack hidden">
     <div id="point-card" class="point-card hidden"></div>
 
-    <!-- METFS NOW Bottom Card -->
-    <div id="now-bottom-card" class="bottom-card">
-      <div class="now-bottom-title">METNOW 1 CM</div>
-      <div class="slider-row">
-        <span class="material-symbols-rounded" style="font-size:18px;color:var(--primary);">opacity</span>
-        <input id="now-opacity-slider" class="m3-slider" type="range" min="0" max="100" value="62">
-        <span id="now-opacity-val" class="slider-val">%62</span>
-      </div>
-    </div>
+    <!-- METFS NOW Bottom Card (hidden for clean fullscreen map; opacity is in Settings) -->
+    <div id="now-bottom-card" class="bottom-card hidden"></div>
 
     <!-- METFS 1 KM Forecast Bottom Card -->
     <div id="forecast-bottom-card" class="bottom-card hidden">
@@ -243,21 +230,42 @@
           <span class="material-symbols-rounded">close</span>
         </button>
       </div>
-      <div class="dialog-body" style="padding:14px 16px;gap:12px;">
+      <div class="dialog-body" style="padding:14px 16px;gap:10px;">
+        <label class="setting-row">
+          <div class="setting-texts">
+            <div class="setting-title">Rüzgar oklarını göster</div>
+            <div class="setting-desc">Harita üzerinde rüzgar yön ve hız oklarını gösterir.</div>
+          </div>
+          <input id="opt-show-wind" class="m3-switch" type="checkbox">
+        </label>
         <label class="setting-row">
           <div class="setting-texts">
             <div class="setting-title">Harita üzerinde değerleri göster</div>
-            <div class="setting-desc">Tüm konumlarda seçili katman değerini (sıcaklık vb.) harita üzerinde gösterir.</div>
+            <div class="setting-desc">Seçili katman değerini harita üzerinde sayısal olarak gösterir.</div>
           </div>
           <input id="opt-show-map-values" class="m3-switch" type="checkbox">
         </label>
         <label class="setting-row">
           <div class="setting-texts">
             <div class="setting-title">Üzerine gelince değeri göster</div>
-            <div class="setting-desc">Fare ile harita üzerinde gezinirken o noktanın anlık değerini gösterir.</div>
+            <div class="setting-desc">Fare ile harita üzerinde gezinirken anlık değeri gösterir.</div>
           </div>
           <input id="opt-show-hover-value" class="m3-switch" type="checkbox">
         </label>
+        <label class="setting-row">
+          <div class="setting-texts">
+            <div class="setting-title">Koyu tema</div>
+            <div class="setting-desc">Arayüzü koyu veya açık tema arasında değiştirir.</div>
+          </div>
+          <input id="opt-dark-theme" class="m3-switch" type="checkbox">
+        </label>
+        <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="setting-title">Katman Opaklığı</span>
+            <span id="settings-opacity-val" class="slider-val">%62</span>
+          </div>
+          <input id="settings-opacity-slider" class="m3-slider" type="range" min="0" max="100" value="62">
+        </div>
       </div>
       <div class="dialog-foot" style="justify-content:flex-end;">
         <button id="settings-done-btn" class="retry-btn" style="margin-top:0;padding:8px 18px;">Tamam</button>

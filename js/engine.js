@@ -834,7 +834,14 @@ window.METFS_ENGINE = (function () {
     const cld = Math.min(100, Math.max(0, cldBase + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0)));
     if (paramId === 'CLOUD_COVER') return cld;
 
-    if (paramId === 'PRESSURE') return sampleGrid(grid, 'MSLP', lat, lon);
+    if (paramId === 'PRESSURE') {
+      // Exact 1 cm barometric hypsometric equation: P(z) = MSLP * (1 - 0.0065*z / T_sl_K)^5.25588
+      const mslp = sampleGrid(grid, 'MSLP', lat, lon);
+      if (Number.isNaN(mslp)) return NaN;
+      const tSlK = Math.max(220, tSl + 273.15);
+      const ratio = Math.max(0.1, 1.0 - (0.0065 * z) / tSlK);
+      return mslp * Math.pow(ratio, 5.25588);
+    }
 
     const precip = sampleGrid(grid, 'PRECIPITATION', lat, lon) || 0;
     const oroMult = 1 + Math.min(0.65, Math.max(0, (z - 250) / 1600));
@@ -872,8 +879,16 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'PRECIP_TYPE') return pType;
 
     if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') {
-      if (pType === PrecipTypeCode.SNOW) return oroPrecip * 1.15;
-      if (pType === PrecipTypeCode.SLEET_MIX) return oroPrecip * 0.4;
+      if (oroPrecip < 0.04) return 0;
+      // 1 cm Kuchera/Roebber Snow-to-Liquid Ratio (SLR) microphysics
+      if (pType === PrecipTypeCode.SNOW) {
+        const slr = Math.max(6.0, Math.min(20.0, 10.5 - twC * 0.75));
+        return oroPrecip * (slr / 10.0);
+      }
+      if (pType === PrecipTypeCode.SLEET_MIX || pType === PrecipTypeCode.GRAUPEL) {
+        const meltFrac = Math.max(0.15, Math.min(0.65, (1.6 - twC) / 2.2));
+        return oroPrecip * meltFrac * 0.7;
+      }
       return 0;
     }
 

@@ -74,21 +74,20 @@
   const nowUpdatedText = document.getElementById('now-updated-text');
   const nowRefreshBtn = document.getElementById('now-refresh-btn');
 
-  const fabWind = document.getElementById('fab-wind');
-  const fabTheme = document.getElementById('fab-theme');
-  const fabThemeIcon = document.getElementById('fab-theme-icon');
   const fabRefresh = document.getElementById('fab-refresh');
   const fabSettings = document.getElementById('fab-settings');
   const hoverReadout = document.getElementById('hover-readout');
   const settingsDialog = document.getElementById('settings-dialog');
+  const optShowWind = document.getElementById('opt-show-wind');
   const optShowMapValues = document.getElementById('opt-show-map-values');
   const optShowHoverValue = document.getElementById('opt-show-hover-value');
+  const optDarkTheme = document.getElementById('opt-dark-theme');
+  const settingsOpacitySlider = document.getElementById('settings-opacity-slider');
+  const settingsOpacityVal = document.getElementById('settings-opacity-val');
 
   const pointCard = document.getElementById('point-card');
   const nowBottomCard = document.getElementById('now-bottom-card');
   const forecastBottomCard = document.getElementById('forecast-bottom-card');
-  const nowOpacitySlider = document.getElementById('now-opacity-slider');
-  const nowOpacityVal = document.getElementById('now-opacity-val');
   const fcOpacitySlider = document.getElementById('fc-opacity-slider');
   const fcOpacityVal = document.getElementById('fc-opacity-val');
   const fcHourSlider = document.getElementById('fc-hour-slider');
@@ -239,9 +238,9 @@
 
   function syncThemeIcons() {
     const icon = state.isDarkAppTheme ? 'light_mode' : 'dark_mode';
-    fabThemeIcon.textContent = icon;
     const tblIcon = document.getElementById('tbl-theme-icon');
     if (tblIcon) tblIcon.textContent = icon;
+    if (optDarkTheme) optDarkTheme.checked = state.isDarkAppTheme;
   }
 
   function toggleTheme() {
@@ -283,7 +282,7 @@
     modeBtn.classList.toggle('is-now', state.isNow);
     modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
     nowPillRow.classList.toggle('hidden', !state.isNow);
-    nowBottomCard.classList.toggle('hidden', !state.isNow);
+    nowBottomCard.classList.add('hidden');
     forecastBottomCard.classList.toggle('hidden', state.isNow);
     if (state.isNow && state.nowData) {
       nowUpdatedText.textContent = `Son güncelleme ${R.formatNowClock(state.nowData.updatedEpochSec)}`;
@@ -358,10 +357,10 @@
   function setOpacity(val01) {
     state.opacity = Math.max(0, Math.min(1, val01));
     const pct = Math.round(state.opacity * 100);
-    nowOpacitySlider.value = pct;
-    fcOpacitySlider.value = pct;
-    nowOpacityVal.textContent = `%${pct}`;
-    fcOpacityVal.textContent = `%${pct}`;
+    if (settingsOpacitySlider) settingsOpacitySlider.value = pct;
+    if (settingsOpacityVal) settingsOpacityVal.textContent = `%${pct}`;
+    if (fcOpacitySlider) fcOpacitySlider.value = pct;
+    if (fcOpacityVal) fcOpacityVal.textContent = `%${pct}`;
     scheduleRedraw();
   }
 
@@ -624,20 +623,23 @@
   // ---- Wire Controls ----
   modeBtn.onclick = toggleMode;
   nowRefreshBtn.onclick = () => loadNow(false);
-  fabWind.onclick = () => {
-    state.showWindArrows = !state.showWindArrows;
-    fabWind.classList.toggle('active', state.showWindArrows);
-    scheduleRedraw();
-  };
-  fabTheme.onclick = toggleTheme;
   fabRefresh.onclick = () => state.isNow ? loadNow(false) : loadForecast(true);
   fabSettings.onclick = () => {
+    optShowWind.checked = state.showWindArrows;
     optShowMapValues.checked = state.showMapValues;
     optShowHoverValue.checked = state.showHoverValue;
+    optDarkTheme.checked = state.isDarkAppTheme;
+    const pct = Math.round(state.opacity * 100);
+    settingsOpacitySlider.value = pct;
+    settingsOpacityVal.textContent = `%${pct}`;
     settingsDialog.classList.remove('hidden');
   };
   document.getElementById('settings-close-btn').onclick = () => settingsDialog.classList.add('hidden');
   document.getElementById('settings-done-btn').onclick = () => settingsDialog.classList.add('hidden');
+  optShowWind.onchange = () => {
+    state.showWindArrows = optShowWind.checked;
+    scheduleRedraw();
+  };
   optShowMapValues.onchange = () => {
     state.showMapValues = optShowMapValues.checked;
     localStorage.setItem('metfs_show_map_values', state.showMapValues ? '1' : '0');
@@ -648,9 +650,10 @@
     localStorage.setItem('metfs_show_hover_value', state.showHoverValue ? '1' : '0');
     if (!state.showHoverValue) hoverReadout.classList.add('hidden');
   };
+  optDarkTheme.onchange = () => toggleTheme();
+  settingsOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
   loadingRetry.onclick = () => state.isNow ? loadNow(true) : loadForecast(true);
 
-  nowOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
   fcOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
   fcHourSlider.oninput = e => {
     stopPlay();

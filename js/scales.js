@@ -318,7 +318,7 @@ window.METFS_SCALES = (function () {
           rgba(88, 28, 135, 235), rgba(37, 99, 235, 232), rgba(14, 165, 233, 225),
           rgba(52, 211, 153, 220), rgba(250, 204, 21, 225), rgba(249, 115, 22, 232), rgba(220, 38, 38, 238)
         ];
-        const r = makeDynamicRange(dataMin, dataMax, 960, 1050, 8, [2, 3, 4, 5, 8, 10]);
+        const r = makeDynamicRange(dataMin, dataMax, 650, 1060, 8, [2, 5, 10, 20, 40, 50, 80]);
         return makeSpec({ parameter: paramId, minVal: r.lo, maxVal: r.hi, unit: 'hPa', ticks: r.ticks, gradientColors: st, lut: buildLut(st) });
       }
       case 'ICING': {
