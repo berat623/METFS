@@ -156,37 +156,40 @@ window.METFS_RENDERER = (function () {
   }
 
   function renderViewport1cmProgressive(map, state, gen, onResult) {
-    // Pass 1: Fast preview (~7 ms) that also measures live viewport min..max for automatic dynamic legend!
-    const fastJob = createViewportJob(map, state, 110000, 1, null);
+    // Fixed standard meteorological color scale (identical across all zoom levels!)
+    const fixedScale = buildScale(state.selectedParameter);
+
+    // Pass 1: Instant crisp preview (~5 ms, single-pass directly into fixedScale!)
+    const isDesktop = window.innerWidth > 768 && !window.matchMedia('(pointer: coarse)').matches;
+    const fastBudget = isDesktop ? 110000 : 65000;
+    const fastJob = createViewportJob(map, state, fastBudget, 1, fixedScale);
     if (!fastJob) return;
     processJobRows(fastJob, 0);
     if (gen !== state.renderGen) return;
-    const liveScale = fastJob.scale;
     onResult({
       canvas: fastJob.c,
       domain: fastJob.domain,
-      scale: liveScale,
+      scale: fixedScale,
       paramId: fastJob.paramId,
       demZ: fastJob.demZ
     });
 
-    // Pass 2: True FHD 1:1 HiDPI crisp 1 cm render (8 ms time-sliced -> silky 60fps UI, zero freeze)
-    const isDesktop = window.innerWidth > 768;
+    // Pass 2: Desktop -> FHD (1920x1080 ~2.07M px), Mobile -> smooth HD (~460k px, 1x DPR, zero freeze!)
     const dpr = window.devicePixelRatio || 1;
-    const dprBoost = isDesktop ? Math.min(dpr, 1.5) : Math.min(dpr, 1.5);
-    const hdBudget = isDesktop ? 2250000 : 780000;
-    const hdJob = createViewportJob(map, state, hdBudget, dprBoost, liveScale);
+    const dprBoost = isDesktop ? Math.min(dpr, 1.5) : 1.0;
+    const hdBudget = isDesktop ? 2073600 : 460800;
+    const hdJob = createViewportJob(map, state, hdBudget, dprBoost, fixedScale);
     if (!hdJob || (hdJob.cw <= fastJob.cw && hdJob.ch <= fastJob.ch)) return;
 
     function step() {
       if (gen !== state.renderGen) return;
-      const done = processJobRows(hdJob, 8);
+      const done = processJobRows(hdJob, isDesktop ? 10 : 6);
       if (done) {
         if (gen !== state.renderGen) return;
         onResult({
           canvas: hdJob.c,
           domain: hdJob.domain,
-          scale: liveScale,
+          scale: fixedScale,
           paramId: hdJob.paramId,
           demZ: hdJob.demZ
         });
@@ -612,6 +615,137 @@ window.METFS_RENDERER = (function () {
     return (dark ? darkMap : lightMap)[code] || null;
   }
 
+  function dewBadge(td, dark) {
+    if (!dark) {
+      if (td <= -6) return ['#D8CCF8', '#3B1E78'];
+      if (td <= 0)  return ['#C4E2FC', '#0F4278'];
+      if (td <= 6)  return ['#B8F0EC', '#0B5254'];
+      if (td <= 12) return ['#C8F2CE', '#145828'];
+      if (td <= 18) return ['#F5F0B0', '#5C500A'];
+      return ['#FDD4B0', '#7C320A'];
+    }
+    if (td <= -6) return ['#3A2468', '#DCCEFF'];
+    if (td <= 0)  return ['#183E68', '#BEE2FF'];
+    if (td <= 6)  return ['#124E50', '#B0F4EE'];
+    if (td <= 12) return ['#1A5028', '#C4F5CC'];
+    if (td <= 18) return ['#5A5012', '#FAF2B4'];
+    return ['#6E3614', '#FFD6B4'];
+  }
+
+  function rhBadge(rh, dark) {
+    if (!dark) {
+      if (rh < 35) return ['#FBE5C8', '#7A3E0A'];
+      if (rh < 55) return ['#F7F0CE', '#5E4B0C'];
+      if (rh < 72) return ['#D4F2D8', '#155428'];
+      if (rh < 86) return ['#C4E6FC', '#0E487A'];
+      return ['#A8CEFA', '#0B306E'];
+    }
+    if (rh < 35) return ['#543416', '#FCE0BC'];
+    if (rh < 55) return ['#4C4418', '#F8EEBE'];
+    if (rh < 72) return ['#184828', '#C6F4CE'];
+    if (rh < 86) return ['#143E64', '#BAE2FF'];
+    return ['#122E5E', '#A8CEFF'];
+  }
+
+  function cloudBadge(c, dark) {
+    if (!dark) {
+      if (c < 15) return ['#FFF5CC', '#6E5006'];
+      if (c < 45) return ['#E6EEF6', '#2B4158'];
+      if (c < 75) return ['#CBD8E6', '#1E3044'];
+      return ['#AEBCCE', '#101E2E'];
+    }
+    if (c < 15) return ['#463C14', '#FDEEA6'];
+    if (c < 45) return ['#243040', '#C8D8E8'];
+    if (c < 75) return ['#334155', '#DCE6F2'];
+    return ['#475569', '#F1F5F9'];
+  }
+
+  function windBadge(w, dark) {
+    if (!dark) {
+      if (w < 12) return ['#E2F3FD', '#104A70'];
+      if (w < 24) return ['#C4EFE8', '#0D564E'];
+      if (w < 38) return ['#FEF0B8', '#6B4806'];
+      if (w < 55) return ['#FDD4A2', '#7C3208'];
+      if (w < 75) return ['#FBB8B8', '#801616'];
+      return ['#E8C2FA', '#5E167E'];
+    }
+    if (w < 12) return ['#153850', '#BCE2FA'];
+    if (w < 24) return ['#124844', '#B2F2E8'];
+    if (w < 38) return ['#5C4612', '#FEEDAA'];
+    if (w < 55) return ['#6E3412', '#FFD0A0'];
+    if (w < 75) return ['#721E1E', '#FFC0C0'];
+    return ['#541C6E', '#ECC8FF'];
+  }
+
+  function rainBadge(mm, dark) {
+    if (mm < 0.05) return dark ? ['#1A2330', '#7D8EA3'] : ['#F1F5F9', '#64748B'];
+    if (!dark) {
+      if (mm < 0.6) return ['#D6ECFE', '#0D4B8C'];
+      if (mm < 2.5) return ['#A8D4FE', '#0A3B7A'];
+      if (mm < 6.0) return ['#C6C2FC', '#2E2288'];
+      return ['#F5B8E4', '#7C1060'];
+    }
+    if (mm < 0.6) return ['#16385C', '#B6E0FF'];
+    if (mm < 2.5) return ['#144882', '#9ED4FF'];
+    if (mm < 6.0) return ['#2E2874', '#CFCBFF'];
+    return ['#6C1856', '#FFBCEE'];
+  }
+
+  function snowBadge(cm, dark) {
+    if (cm < 0.05) return dark ? ['#1A2330', '#7D8EA3'] : ['#F1F5F9', '#64748B'];
+    if (!dark) {
+      if (cm < 1.0) return ['#DCF0FF', '#12467E'];
+      if (cm < 4.0) return ['#C4D8FE', '#22368C'];
+      if (cm < 12)  return ['#D8C4FC', '#4A1E92'];
+      return ['#F6C0F0', '#7A1270'];
+    }
+    if (cm < 1.0) return ['#183B64', '#C6E6FF'];
+    if (cm < 4.0) return ['#243476', '#CAD8FF'];
+    if (cm < 12)  return ['#42227A', '#DEC8FF'];
+    return ['#6B1A64', '#FCC6F6'];
+  }
+
+  function lightningBadge(fl, dark) {
+    if (fl < 0.01) return dark ? ['#1A2330', '#7D8EA3'] : ['#F1F5F9', '#64748B'];
+    if (!dark) {
+      if (fl < 0.2) return ['#FEF6B8', '#6B5204'];
+      if (fl < 1.0) return ['#FDCE9C', '#7C3206'];
+      return ['#FBB6C8', '#861230'];
+    }
+    if (fl < 0.2) return ['#584B10', '#FEF4B2'];
+    if (fl < 1.0) return ['#6E3610', '#FFD2A4'];
+    return ['#761830', '#FFC0D0'];
+  }
+
+  function visBadge(m, dark) {
+    if (!dark) {
+      if (m < 400)   return ['#FBC0C0', '#7E1414'];
+      if (m < 1500)  return ['#FEE4B2', '#6E4206'];
+      if (m < 5000)  return ['#E2E8F0', '#334155'];
+      return ['#DCF7E6', '#145A32'];
+    }
+    if (m < 400)   return ['#6E1C1C', '#FFC4C4'];
+    if (m < 1500)  return ['#5E3E12', '#FFE4B4'];
+    if (m < 5000)  return ['#2E394A', '#CBD5E1'];
+    return ['#14442C', '#B8F2CE'];
+  }
+
+  function radarBadge(dbz, dark) {
+    if (dbz < 5) return dark ? ['#1A2330', '#7D8EA3'] : ['#F1F5F9', '#64748B'];
+    if (!dark) {
+      if (dbz < 20) return ['#CBEAFE', '#0C4A7E'];
+      if (dbz < 35) return ['#C2F2CC', '#125A26'];
+      if (dbz < 45) return ['#FEF0A8', '#6A4E06'];
+      if (dbz < 55) return ['#FBC2B0', '#841C12'];
+      return ['#EFC0FA', '#6A1484'];
+    }
+    if (dbz < 20) return ['#143E68', '#BAE2FF'];
+    if (dbz < 35) return ['#144E26', '#B8F5C6'];
+    if (dbz < 45) return ['#5C4C10', '#FEF0A6'];
+    if (dbz < 55) return ['#742218', '#FFC6B4'];
+    return ['#5E1872', '#F0C4FF'];
+  }
+
   function formatCellHtml(colId, r, dark) {
     switch (colId) {
       case 'T2M': {
@@ -620,52 +754,68 @@ window.METFS_RENDERER = (function () {
       }
       case 'HISSEDILEN': {
         const [bg, fg] = tempBadge(r.feelsLikeC, dark);
-        return `<span class="cell-badge" style="background:${bg};color:${fg};">${fmt1(r.feelsLikeC)}</span>`;
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${fmt1(r.feelsLikeC)}</span>`;
       }
       case 'TD': {
-        const [bg, fg] = tempBadge(r.dewpointC, dark);
-        return `<span class="cell-badge" style="background:${bg};color:${fg};">${fmt1(r.dewpointC)}</span>`;
+        const [bg, fg] = dewBadge(r.dewpointC, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${fmt1(r.dewpointC)}</span>`;
       }
       case 'NEM': {
         const rh = Math.round(r.humidityPct);
-        const bg = !dark
-          ? (rh >= 85 ? '#D6EAFC' : rh >= 65 ? '#EAF2F8' : '#FAF0E4')
-          : (rh >= 85 ? '#183856' : rh >= 65 ? '#1E2C3E' : '#3A3022');
-        return `<span class="cell-badge" style="background:${bg};">${rh}</span>`;
+        const [bg, fg] = rhBadge(rh, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${rh}</span>`;
       }
       case 'BULUT': {
-        const c = r.cloudTotalPct;
-        if (c < 12) return `<span>${c}</span>`;
-        const bg = !dark
-          ? (c >= 85 ? '#B4C0D0' : c >= 55 ? '#CBD5E1' : '#E2E8F0')
-          : (c >= 85 ? '#445268' : c >= 55 ? '#344054' : '#263040');
-        return `<span class="cell-badge" style="background:${bg};">${c}</span>`;
+        const c = Math.round(r.cloudTotalPct);
+        const [bg, fg] = cloudBadge(c, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${c}</span>`;
       }
       case 'RUZGAR': {
         const w = Math.round(r.windSpeedKmh);
-        const bg = w >= 45 ? (dark ? '#702822' : '#FECEC8') : w >= 28 ? (dark ? '#5E4616' : '#FEECBA') : '';
-        return bg ? `<span class="cell-badge" style="background:${bg};font-weight:700;">${w}</span>` : `<span>${w}</span>`;
+        const [bg, fg] = windBadge(w, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:700;">${w}</span>`;
       }
       case 'YON': {
         const rot = Math.round((r.windDirDeg + 180) % 360);
-        return `<span class="wind-dir-cell"><span style="display:inline-block;transform:rotate(${rot}deg);font-size:13px;">↑</span>${compassTr(r.windDirDeg)}</span>`;
+        const q = Math.floor(((r.windDirDeg + 45) % 360) / 90); // 0=N, 1=E, 2=S, 3=W
+        const qColors = dark
+          ? [['#163452', '#9ED4FF'], ['#144242', '#9EECE6'], ['#4D3616', '#FBD69C'], ['#2E2858', '#C8C2FF']]
+          : [['#DCEEFF', '#0E4880'], ['#D4F2EE', '#0E5852'], ['#FCECD4', '#74400A'], ['#E6E2FC', '#382B82']];
+        const [bg, fg] = qColors[q] || qColors[0];
+        return `<span class="cell-badge wind-dir-cell" style="background:${bg};color:${fg};font-weight:600;"><span style="display:inline-block;transform:rotate(${rot}deg);font-size:13px;">↑</span>${compassTr(r.windDirDeg)}</span>`;
       }
       case 'YAGIS': {
-        if (r.precipMm < 0.05) return `<span style="color:var(--tbl-text-muted);">0,0</span>`;
-        const bg = !dark ? (r.precipMm >= 2.5 ? '#ACD6FE' : '#DAEEFF') : (r.precipMm >= 2.5 ? '#164A86' : '#18365C');
-        const fg = dark ? '#BAE2FF' : '#0C4898';
-        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${fmt1(r.precipMm)}</span>`;
+        const [bg, fg] = rainBadge(r.precipMm, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:${r.precipMm >= 0.05 ? 700 : 500};">${fmt1(r.precipMm)}</span>`;
       }
       case 'TIP': {
         const p = precipBadge(r.precipTypeCode, dark);
-        if (!p) return `<span style="color:var(--tbl-text-muted);">—</span>`;
+        if (!p) return `<span class="cell-badge" style="background:${dark ? '#1A2330' : '#F1F5F9'};color:${dark ? '#7D8EA3' : '#64748B'};">—</span>`;
         return `<span class="cell-badge" style="background:${p[0]};color:${p[1]};font-weight:600;">${r.precipTypeLabel}</span>`;
       }
-      case 'KAR': return r.snow1hCm < 0.05 ? `<span style="color:var(--tbl-text-muted);">0,0</span>` : `<strong>${fmt1(r.snow1hCm)}</strong>`;
-      case 'KAR_BIRIKIM': return r.snowAccumCm < 0.1 ? `<span style="color:var(--tbl-text-muted);">0,0</span>` : `<strong>${fmt1(r.snowAccumCm)}</strong>`;
-      case 'YILDIRIM': return r.lightningFlKm2H < 0.01 ? `<span style="color:var(--tbl-text-muted);">—</span>` : r.lightningFlKm2H.toFixed(2);
-      case 'SIS': return r.visibilityM >= 10000 ? '10+ km' : (r.visibilityM >= 1000 ? `${(r.visibilityM / 1000).toFixed(1)} km` : `${Math.round(r.visibilityM)} m`);
-      case 'RADAR': return r.radarDbz < 5 ? `<span style="color:var(--tbl-text-muted);">—</span>` : `${Math.round(r.radarDbz)}`;
+      case 'KAR': {
+        const [bg, fg] = snowBadge(r.snow1hCm, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:${r.snow1hCm >= 0.05 ? 700 : 500};">${fmt1(r.snow1hCm)}</span>`;
+      }
+      case 'KAR_BIRIKIM': {
+        const [bg, fg] = snowBadge(r.snowAccumCm, dark);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:${r.snowAccumCm >= 0.1 ? 700 : 500};">${fmt1(r.snowAccumCm)}</span>`;
+      }
+      case 'YILDIRIM': {
+        const [bg, fg] = lightningBadge(r.lightningFlKm2H, dark);
+        const txt = r.lightningFlKm2H < 0.01 ? '—' : r.lightningFlKm2H.toFixed(2);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:${r.lightningFlKm2H >= 0.01 ? 700 : 500};">${txt}</span>`;
+      }
+      case 'SIS': {
+        const [bg, fg] = visBadge(r.visibilityM, dark);
+        const txt = r.visibilityM >= 10000 ? '10+ km' : (r.visibilityM >= 1000 ? `${(r.visibilityM / 1000).toFixed(1)} km` : `${Math.round(r.visibilityM)} m`);
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:600;">${txt}</span>`;
+      }
+      case 'RADAR': {
+        const [bg, fg] = radarBadge(r.radarDbz, dark);
+        const txt = r.radarDbz < 5 ? '—' : `${Math.round(r.radarDbz)}`;
+        return `<span class="cell-badge" style="background:${bg};color:${fg};font-weight:${r.radarDbz >= 5 ? 700 : 500};">${txt}</span>`;
+      }
       default: return '—';
     }
   }
