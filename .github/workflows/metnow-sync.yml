@@ -42,6 +42,8 @@ jobs:
           python-version: '3.12'
 
       - name: 5 dakikalık canlı senkron döngüsü
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e  # tek bir tur hata verse de döngü sürsün
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
@@ -70,11 +72,16 @@ jobs:
               echo "Verilerde değişiklik yok."
             else
               git commit --quiet -m "chore(metnow): canli gozlem ve radar guncellemesi"
+              PUSHED=0
               for i in 1 2 3; do
-                git push --quiet origin HEAD:main && break
+                git push --quiet origin HEAD:main && { PUSHED=1; break; }
                 git pull --rebase -X theirs --quiet origin main || true
                 sleep 3
               done
+              # Bot commit'leri push tetiklemediği için siteyi yayın workflow'unu doğrudan çağırarak yayınla
+              if [ "$PUSHED" = 1 ]; then
+                gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY" || echo "Yayın tetiklenemedi."
+              fi
             fi
             echo "::endgroup::"
 
