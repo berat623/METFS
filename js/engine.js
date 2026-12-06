@@ -1684,7 +1684,7 @@ window.METFS_ENGINE = (function () {
 
     if (onProgress) onProgress(0.35);
     const res = await fetch(url);
-    if (!res.ok) throw new Error('UKMO 10 km tahmin verisi indirilemedi (HTTP ' + res.status + ')');
+    if (!res.ok) throw new Error('Tahmin verisi indirilemedi (HTTP ' + res.status + ')');
     const raw = await res.json();
     const list = Array.isArray(raw) ? raw : [raw];
     if (onProgress) onProgress(0.75);
@@ -2055,7 +2055,7 @@ window.METFS_ENGINE = (function () {
     ].join(',');
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('UKMO 10 km konum tablosu indirilemedi');
+    if (!res.ok) throw new Error('Konum tablosu indirilemedi');
     const json = await res.json();
     const h = json.hourly;
     const ukElev = json.elevation || 0;
@@ -2214,7 +2214,7 @@ window.METFS_ENGINE = (function () {
     }
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('UKMO 10 km Skew-T profili indirilemedi');
+    if (!res.ok) throw new Error('Skew-T profili indirilemedi');
     const json = await res.json();
     // Trim trailing null hours beyond UKMO 169h deterministic horizon
     const tArr = json.hourly?.temperature_2m || [];
