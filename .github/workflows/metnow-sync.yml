@@ -2,7 +2,7 @@ name: METFS NOW Canlı Gözlem Senkronizasyonu
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -27,7 +27,9 @@ jobs:
           python-version: '3.12'
 
       - name: MGM + METAR + Radar Verilerini Topla
-        run: python scripts/metnow-sync.py
+        run: |
+          python -c "import json,time,os,sys; p='data/now.json'; age=(time.time()-json.load(open(p)).get('updatedEpochSec',0)) if os.path.exists(p) else 9999; print(f'Mevcut veri yasi: {int(age)} sn'); sys.exit(0 if age>=210 else 10)" || exit 0
+          python scripts/metnow-sync.py
 
       - name: Güncellenen Verileri Yayınla
         run: |
@@ -40,4 +42,4 @@ jobs:
             exit 0
           fi
           git commit -m "chore(metnow): canli gozlem ve radar guncellemesi"
-          git push origin main || (git pull --rebase origin main && git push origin main)
+          git push origin main || (git pull --rebase -X ours origin main && git push origin main)

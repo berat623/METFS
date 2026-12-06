@@ -768,10 +768,16 @@
     a.click();
   };
 
-  // Auto-refresh METFS NOW every 5 minutes when tab is visible
+  // Auto-refresh METFS NOW every 5 minutes when tab is visible + immediate check on tab focus
   setInterval(() => {
-    if (!document.hidden && state.isNow) loadNow(false);
+    if (!document.hidden && state.isNow && !state.nowRefreshing) loadNow(false);
   }, 5 * 60 * 1000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.isNow && !state.nowRefreshing && state.nowData) {
+      const ageSec = Math.floor(Date.now() / 1000) - (state.nowData.updatedEpochSec || 0);
+      if (ageSec >= 240) loadNow(false);
+    }
+  });
 
   // Register Service Worker
   if ('serviceWorker' in navigator) {
