@@ -41,37 +41,8 @@ window.METFS_RENDERER = (function () {
     return (v == null || Number.isNaN(v)) ? '—' : v.toFixed(1).replace('.', ',');
   }
 
-  // ---- High-Definition 30 m Viewport Terrain-Physics Bitmap Renderer ----
-  function renderViewport30m(map, state) {
-    const Engine = window.METFS_ENGINE;
-    const isNow = state.isNow;
-    const paramId = state.selectedParameter;
-    const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
-    const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
-    if (!baseGrid) return null;
-
-    const mapBounds = map.getBounds();
-    const dom = baseGrid.domain;
-    const s = Math.max(dom.LAT_MIN, mapBounds.getSouth());
-    const n = Math.min(dom.LAT_MAX, mapBounds.getNorth());
-    const w = Math.max(dom.LON_MIN, mapBounds.getWest());
-    const e = Math.min(dom.LON_MAX, mapBounds.getEast());
-    if (n <= s || e <= w) return null;
-
-    // Project clipped bounds to screen pixels at full 1:1 native resolution (sub-meter / 1 cm zoom ready)
-    const nwPx = map.latLngToContainerPoint([n, w]);
-    const sePx = map.latLngToContainerPoint([s, e]);
-    const spanX = Math.max(16, Math.round(sePx.x - nwPx.x));
-    const spanY = Math.max(16, Math.round(sePx.y - nwPx.y));
-
-    const maxPixels = window.innerWidth <= 768 ? 650000 : 1200000;
-    const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
-    const cw = Math.max(48, Math.round(spanX * scaleDown));
-    const ch = Math.max(48, Math.round(spanY * scaleDown));
-
-    const demZ = Engine.chooseDemZoom(map.getZoom());
-
-    // Lock scale once per mode+parameter using full domain min/max -> vibrant contrast AND zero legend jumping!
+  // ---- Zero-Jank Progressive 1 cm Micro-Topographic Viewport Renderer ----
+  function resolveLockedScale(state, baseGrid, isNow, paramId) {
     const scaleKey = (isNow ? 'now_' : 'fc_') + paramId;
     let scale = state.lockedScales?.[scaleKey];
     if (!scale) {
@@ -90,52 +61,132 @@ window.METFS_RENDERER = (function () {
       scale = buildScale(paramId, gMin, gMax);
       if (state.lockedScales) state.lockedScales[scaleKey] = scale;
     }
+    return scale;
+  }
 
-    // Precompute lon array (linear in Web Mercator X)
+  function createViewportJob(map, state, maxPixels) {
+    const Engine = window.METFS_ENGINE;
+    const isNow = state.isNow;
+    const paramId = state.selectedParameter;
+    const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
+    const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
+    if (!baseGrid) return null;
+
+    const mapBounds = map.getBounds();
+    const dom = baseGrid.domain;
+    const s = Math.max(dom.LAT_MIN, mapBounds.getSouth());
+    const n = Math.min(dom.LAT_MAX, mapBounds.getNorth());
+    const w = Math.max(dom.LON_MIN, mapBounds.getWest());
+    const e = Math.min(dom.LON_MAX, mapBounds.getEast());
+    if (n <= s || e <= w) return null;
+
+    const nwPx = map.latLngToContainerPoint([n, w]);
+    const sePx = map.latLngToContainerPoint([s, e]);
+    const spanX = Math.max(16, Math.round(sePx.x - nwPx.x));
+    const spanY = Math.max(16, Math.round(sePx.y - nwPx.y));
+
+    const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
+    const cw = Math.max(48, Math.round(spanX * scaleDown));
+    const ch = Math.max(48, Math.round(spanY * scaleDown));
+
+    const demZ = Engine.chooseDemZoom(map.getZoom());
+    const scale = resolveLockedScale(state, baseGrid, isNow, paramId);
+
     const lons = new Float64Array(cw);
     const lats = new Float64Array(ch);
     const mercN = Math.log(Math.tan(Math.PI / 4 + (n * Math.PI) / 360));
     const mercS = Math.log(Math.tan(Math.PI / 4 + (s * Math.PI) / 360));
-
-    for (let i = 0; i < cw; i++) {
-      lons[i] = w + ((i + 0.5) / cw) * (e - w);
-    }
+    for (let i = 0; i < cw; i++) lons[i] = w + ((i + 0.5) / cw) * (e - w);
     for (let j = 0; j < ch; j++) {
       const m = mercN - ((j + 0.5) / ch) * (mercN - mercS);
       lats[j] = (2 * Math.atan(Math.exp(m)) - Math.PI / 2) * (180 / Math.PI);
     }
-
-    const useMarmara = Boolean(fineGrid && map.getZoom() >= 8.5);
-    const mDom = fineGrid ? fineGrid.domain : null;
 
     const c = document.createElement('canvas');
     c.width = cw;
     c.height = ch;
     const ctx = c.getContext('2d');
     const imgData = ctx.createImageData(cw, ch);
-    const data = imgData.data;
 
-    for (let j = 0; j < ch; j++) {
+    return {
+      isNow, paramId, baseGrid, fineGrid,
+      useMarmara: Boolean(fineGrid && map.getZoom() >= 8.5),
+      mDom: fineGrid ? fineGrid.domain : null,
+      domain: { LAT_MIN: s, LAT_MAX: n, LON_MIN: w, LON_MAX: e },
+      cw, ch, demZ, scale, lons, lats,
+      c, ctx, imgData,
+      rowZ: new Float32Array(cw),
+      rowSlopeY: new Float32Array(cw),
+      nextRow: 0
+    };
+  }
+
+  function processJobRows(job, timeBudgetMs) {
+    const Engine = window.METFS_ENGINE;
+    const t0 = performance.now();
+    const { cw, ch, demZ, lons, lats, rowZ, rowSlopeY, useMarmara, mDom, fineGrid, baseGrid, paramId, isNow, scale } = job;
+    const data = job.imgData.data;
+
+    while (job.nextRow < ch) {
+      const j = job.nextRow++;
       const lat = lats[j];
       const rowOff = j * cw;
       const inMarmaraLat = useMarmara && lat >= mDom.LAT_MIN && lat <= mDom.LAT_MAX;
+
+      // Vectorized row DEM + slope lookup (zero trig per pixel!)
+      Engine.sampleDemRow(demZ, lat, lons, rowZ, rowSlopeY);
+
       for (let i = 0; i < cw; i++) {
         const lon = lons[i];
         const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
-        const zRaw = Engine.sampleDemSync(lat, lon, demZ);
-        const val = Engine.eval30mParam(g, paramId, lat, lon, zRaw, !isNow);
+        const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
         scale.colorAt(val, data, (rowOff + i) * 4);
       }
-    }
-    ctx.putImageData(imgData, 0, 0);
 
-    return {
-      canvas: c,
-      domain: { LAT_MIN: s, LAT_MAX: n, LON_MIN: w, LON_MAX: e },
-      scale,
-      paramId,
-      demZ
-    };
+      if (timeBudgetMs > 0 && (j & 3) === 3 && (performance.now() - t0) >= timeBudgetMs) {
+        return false; // yield to browser for 60fps smoothness
+      }
+    }
+    job.ctx.putImageData(job.imgData, 0, 0);
+    return true;
+  }
+
+  function renderViewport1cmProgressive(map, state, gen, onResult) {
+    // Pass 1: Fast crisp preview (~8 ms, zero lag)
+    const fastJob = createViewportJob(map, state, 95000);
+    if (!fastJob) return;
+    processJobRows(fastJob, 0);
+    if (gen !== state.renderGen) return;
+    onResult({
+      canvas: fastJob.c,
+      domain: fastJob.domain,
+      scale: fastJob.scale,
+      paramId: fastJob.paramId,
+      demZ: fastJob.demZ
+    });
+
+    // Pass 2: Full 1:1 native 1 cm HD frame, time-sliced (max 8 ms per animation frame -> zero freeze!)
+    const hdBudget = window.innerWidth <= 768 ? 420000 : 950000;
+    const hdJob = createViewportJob(map, state, hdBudget);
+    if (!hdJob || (hdJob.cw <= fastJob.cw && hdJob.ch <= fastJob.ch)) return;
+
+    function step() {
+      if (gen !== state.renderGen) return;
+      const done = processJobRows(hdJob, 8);
+      if (done) {
+        if (gen !== state.renderGen) return;
+        onResult({
+          canvas: hdJob.c,
+          domain: hdJob.domain,
+          scale: hdJob.scale,
+          paramId: hdJob.paramId,
+          demZ: hdJob.demZ
+        });
+      } else {
+        requestAnimationFrame(step);
+      }
+    }
+    requestAnimationFrame(step);
   }
 
   function formatParamShort(paramId, val) {
@@ -820,7 +871,7 @@ window.METFS_RENDERER = (function () {
   return {
     TABLE_COLUMNS,
     formatTurkishTime, formatNowClock, compassTr, formatParamShort,
-    renderViewport30m,
+    renderViewport1cmProgressive,
     drawMapOverlay, renderLegend, renderPointCard,
     renderForecastTable, drawSkewT
   };

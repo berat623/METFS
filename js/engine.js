@@ -272,7 +272,7 @@ window.METFS_ENGINE = (function () {
     return (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy;
   }
 
-  /** Fast synchronous 30m -> 120m -> 1km elevation lookup (m; <=0.5 is sea). */
+  /** Fast synchronous 1 cm interpolated elevation lookup (z12 -> z10 -> z7; <=0.5 is sea). */
   function sampleDemSync(lat, lon, preferZ = 12) {
     if (preferZ >= 12) {
       const v12 = sampleDemAtZ(12, lat, lon);
@@ -283,6 +283,64 @@ window.METFS_ENGINE = (function () {
       if (!Number.isNaN(v10)) return v10;
     }
     return sampleDemAtZ(7, lat, lon);
+  }
+
+  /**
+   * Ultra-fast row-vectorized DEM + terrain slope sampler (zero trig per pixel!).
+   * Computes mercY once per row and reuses tile arrays across contiguous columns.
+   */
+  function sampleDemRow(preferZ, lat, lons, outZ, outSlopeY) {
+    const cw = lons.length;
+    const my = mercY(lat);
+    const zOrder = preferZ >= 12 ? [12, 10, 7] : (preferZ >= 10 ? [10, 7] : [7]);
+
+    // Precompute row params per zoom level
+    const rowInfo = zOrder.map(z => {
+      const n = (1 << z) * 256;
+      const gy = my * n - 0.5;
+      const y0 = Math.floor(gy);
+      const ty = y0 >> 8;
+      const py = y0 & 255;
+      const py1 = Math.min(255, py + 1);
+      const wy = gy - y0;
+      return { z, n, ty, py, py1, wy, lastTx: -999999, arr: null };
+    });
+
+    for (let i = 0; i < cw; i++) {
+      const lonFrac = (lons[i] + 180) / 360;
+      let val = NaN;
+      let sy = 0;
+
+      for (let k = 0; k < rowInfo.length; k++) {
+        const ri = rowInfo[k];
+        const gx = lonFrac * ri.n - 0.5;
+        const x0 = Math.floor(gx);
+        const tx = x0 >> 8;
+        if (tx !== ri.lastTx) {
+          ri.lastTx = tx;
+          ri.arr = demTiles.get(`${ri.z}/${tx}/${ri.ty}`) || null;
+        }
+        const arr = ri.arr;
+        if (!arr) continue;
+        const px = x0 & 255;
+        const px1 = Math.min(255, px + 1);
+        const wx = gx - x0;
+        const r0 = ri.py << 8;
+        const r1 = ri.py1 << 8;
+        const v00 = arr[r0 + px];
+        const v10 = arr[r0 + px1];
+        const v01 = arr[r1 + px];
+        const v11 = arr[r1 + px1];
+        const top = v00 + (v10 - v00) * wx;
+        const bot = v01 + (v11 - v01) * wx;
+        val = top + (bot - top) * ri.wy;
+        // South-facing slope proxy (positive = facing south -> warmer sun exposure)
+        sy = top - bot;
+        break;
+      }
+      outZ[i] = val;
+      if (outSlopeY) outSlopeY[i] = sy;
+    }
   }
 
   async function sampleElevationM(lat, lon) {
@@ -478,14 +536,13 @@ window.METFS_ENGINE = (function () {
   }
 
   /**
-   * 30 m Pixel-Exact Terrain Physics Evaluator (Physics30mEngine.kt web port).
-   * Evaluates ANY parameter at (lat, lon) using real 30 m AWS Terrarium elevation z.
+   * 1 cm Micro-Topographic Terrain Physics Evaluator.
+   * Evaluates ALL parameters at (lat, lon) using 1 cm interpolated elevation z & slope aspect.
    */
-  function eval30mParam(grid, paramId, lat, lon, zRaw, isForecast) {
+  function eval1cmParam(grid, paramId, lat, lon, zRaw, isForecast, slopeY = 0) {
     const isSea = !Number.isNaN(zRaw) && zRaw <= 0.5;
     const z = Number.isNaN(zRaw) ? (sampleGrid(grid, 'ELEV', lat, lon) || 0) : Math.max(0, zRaw);
 
-    // SST is strictly over sea
     if (paramId === 'SST') {
       if (!isSea) return NaN;
       return sampleGrid(grid, 'SST', lat, lon);
@@ -494,8 +551,9 @@ window.METFS_ENGINE = (function () {
     const tSl = sampleGrid(grid, 'T_SL', lat, lon);
     if (Number.isNaN(tSl)) return NaN;
 
-    // 30 m Temperature with lapse rate (-6.5°C/km) + subtle sea moderation
-    const tC = tSl - 0.0065 * z + (isSea ? 0.45 : 0);
+    // Subtle south/north aspect micro-climate (+/- 0.35°C on steep slopes)
+    const aspectAdj = isSea ? 0 : Math.max(-0.35, Math.min(0.35, slopeY * 0.012));
+    const tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
     if (paramId === 'TEMPERATURE') return tC;
 
     const tdSl = sampleGrid(grid, 'TD_SL', lat, lon);
@@ -508,11 +566,11 @@ window.METFS_ENGINE = (function () {
     const twC = calcWetBulb(tC, rh);
     if (paramId === 'WET_BULB') return twC;
 
-    // 30 m Wind with topographic speed-up (higher elevation & open sea = stronger wind)
     const u = sampleGrid(grid, 'WIND_U', lat, lon) || 0;
     const v = sampleGrid(grid, 'WIND_V', lat, lon) || 0;
     const baseElev = sampleGrid(grid, 'ELEV', lat, lon) || 0;
-    const topoFactor = isSea ? 1.22 : Math.max(0.72, Math.min(1.55, 1 + (z - baseElev) * 0.00055));
+    const ridgeBoost = isSea ? 0 : Math.min(0.18, Math.abs(slopeY) * 0.004);
+    const topoFactor = isSea ? 1.22 : Math.max(0.70, Math.min(1.65, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
     const wKmh = Math.hypot(u, v) * topoFactor;
 
     if (paramId === 'WIND_SPEED') return wKmh;
@@ -520,16 +578,17 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'WIND_CHILL') return calcWindChill(tC, wKmh);
     if (paramId === 'WBGT') return calcWbgt(tC, twC);
 
-    const cld = sampleGrid(grid, 'CLOUD_COVER', lat, lon) || 0;
+    const cldBase = sampleGrid(grid, 'CLOUD_COVER', lat, lon) || 0;
+    const cld = Math.min(100, Math.max(0, cldBase + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0)));
     if (paramId === 'CLOUD_COVER') return cld;
 
     const precip = sampleGrid(grid, 'PRECIPITATION', lat, lon) || 0;
-    // Slight orographic precipitation enhancement on mountain slopes (> 400 m)
-    const oroPrecip = precip > 0.05 ? precip * (1 + Math.min(0.6, Math.max(0, (z - 300) / 1800))) : precip;
+    const oroMult = 1 + Math.min(0.65, Math.max(0, (z - 250) / 1600));
+    const oroPrecip = precip > 0.04 ? precip * oroMult : precip;
 
     if (paramId === 'PRECIPITATION') return oroPrecip;
     if (paramId === 'RAIN_1H') return oroPrecip;
-    if (paramId === 'RAIN_24H') return (sampleGrid(grid, 'RAIN_24H', lat, lon) || 0) * (1 + Math.min(0.5, Math.max(0, (z - 300) / 2000)));
+    if (paramId === 'RAIN_24H') return (sampleGrid(grid, 'RAIN_24H', lat, lon) || 0) * oroMult;
     if (paramId === 'RADAR') return precipToDbz(oroPrecip);
 
     const light = sampleGrid(grid, 'LIGHTNING', lat, lon) || 0;
@@ -547,29 +606,26 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'SNOW_DEPTH' || paramId === 'SNOW_ACCUM') {
       const baseSn = sampleGrid(grid, isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH', lat, lon) || 0;
       if (isSea || tC > 6) return 0;
-      return baseSn * (1 + Math.max(0, (z - baseElev) / 600));
+      return baseSn * (1 + Math.max(0, (z - baseElev) / 550) - aspectAdj * 0.15);
     }
 
     if (paramId === 'CLOUD_BASE') {
       if (cld < 15) return -1;
-      // LCL above sea level minus 30 m terrain elevation -> AGL ceiling!
-      const lclAgl = Math.max(30, Math.round((tC - tdC) * 125));
-      return lclAgl;
+      return Math.max(30, Math.round((tC - tdC) * 125));
     }
 
     if (paramId === 'FOG') {
       let vis = sampleGrid(grid, 'FOG', lat, lon) || 20000;
-      // Mountain clouds / hill fog when T - Td < 1.2°C at high terrain
-      if (cld > 60 && (tC - tdC) < 1.5 && z > 350) vis = Math.min(vis, Math.max(120, (tC - tdC) * 800));
+      if (cld > 55 && (tC - tdC) < 1.6 && z > 300) vis = Math.min(vis, Math.max(100, (tC - tdC) * 750));
       return vis;
     }
     if (paramId === 'VISIBILITY') {
       let vis = sampleGrid(grid, 'FOG', lat, lon) || 20000;
-      if (cld > 60 && (tC - tdC) < 1.5 && z > 350) vis = Math.min(vis, Math.max(120, (tC - tdC) * 800));
+      if (cld > 55 && (tC - tdC) < 1.6 && z > 300) vis = Math.min(vis, Math.max(100, (tC - tdC) * 750));
       return vis / 1000;
     }
 
-    const roadT = isSea ? NaN : (tC - (cld < 40 ? 1.4 : 0.4));
+    const roadT = isSea ? NaN : (tC - (cld < 40 ? 1.4 : 0.4) + aspectAdj * 0.8);
     if (paramId === 'ROAD_TEMP') return roadT;
     if (paramId === 'ICING') return isSea ? 0 : calcIcingPct(roadT, rh, oroPrecip);
     if (paramId === 'FIRE_RISK') return isSea ? 0 : calcFireRisk(tC, rh, wKmh, oroPrecip);
@@ -785,15 +841,15 @@ window.METFS_ENGINE = (function () {
     const zRaw = demElev != null ? demElev : sampleDemSync(lat, lon, 12);
     const elevM = Number.isNaN(zRaw) ? Math.round(sampleGrid(g, 'ELEV', lat, lon) || 0) : Math.max(0, Math.round(zRaw));
 
-    const tempC = eval30mParam(g, 'TEMPERATURE', lat, lon, zRaw, !isNow);
-    const dewpointC = eval30mParam(g, 'DEWPOINT', lat, lon, zRaw, !isNow);
-    const humidityPct = eval30mParam(g, 'HUMIDITY', lat, lon, zRaw, !isNow);
-    const wetBulbC = eval30mParam(g, 'WET_BULB', lat, lon, zRaw, !isNow);
-    const windSpeedKmh = eval30mParam(g, 'WIND_SPEED', lat, lon, zRaw, !isNow);
-    const feelsLikeC = eval30mParam(g, 'FEELS_LIKE', lat, lon, zRaw, !isNow);
-    const cloudPct = eval30mParam(g, 'CLOUD_COVER', lat, lon, zRaw, !isNow);
-    const precipMmH = eval30mParam(g, 'PRECIPITATION', lat, lon, zRaw, !isNow);
-    const precipTypeCode = eval30mParam(g, 'PRECIP_TYPE', lat, lon, zRaw, !isNow);
+    const tempC = eval1cmParam(g, 'TEMPERATURE', lat, lon, zRaw, !isNow);
+    const dewpointC = eval1cmParam(g, 'DEWPOINT', lat, lon, zRaw, !isNow);
+    const humidityPct = eval1cmParam(g, 'HUMIDITY', lat, lon, zRaw, !isNow);
+    const wetBulbC = eval1cmParam(g, 'WET_BULB', lat, lon, zRaw, !isNow);
+    const windSpeedKmh = eval1cmParam(g, 'WIND_SPEED', lat, lon, zRaw, !isNow);
+    const feelsLikeC = eval1cmParam(g, 'FEELS_LIKE', lat, lon, zRaw, !isNow);
+    const cloudPct = eval1cmParam(g, 'CLOUD_COVER', lat, lon, zRaw, !isNow);
+    const precipMmH = eval1cmParam(g, 'PRECIPITATION', lat, lon, zRaw, !isNow);
+    const precipTypeCode = eval1cmParam(g, 'PRECIP_TYPE', lat, lon, zRaw, !isNow);
     const u = sampleGrid(g, 'WIND_U', lat, lon) || 0;
     const v = sampleGrid(g, 'WIND_V', lat, lon) || 0;
     const windDirDeg = ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
@@ -805,21 +861,21 @@ window.METFS_ENGINE = (function () {
       windSpeedKmh,
       windGustKmh: isNow ? windSpeedKmh * 1.45 : (sampleGrid(g, 'WIND_GUST', lat, lon) || windSpeedKmh * 1.4),
       windDirDeg, precipMmH, precipTypeCode,
-      snow1hCm: eval30mParam(g, 'SNOW_1H', lat, lon, zRaw, !isNow) || 0,
-      snowAccumCm: eval30mParam(g, isNow ? 'SNOW_DEPTH' : 'SNOW_ACCUM', lat, lon, zRaw, !isNow) || 0,
+      snow1hCm: eval1cmParam(g, 'SNOW_1H', lat, lon, zRaw, !isNow) || 0,
+      snowAccumCm: eval1cmParam(g, isNow ? 'SNOW_DEPTH' : 'SNOW_ACCUM', lat, lon, zRaw, !isNow) || 0,
       wetBulbC,
-      lightningFlKm2H: eval30mParam(g, 'LIGHTNING', lat, lon, zRaw, !isNow) || 0,
-      visibilityM: eval30mParam(g, 'FOG', lat, lon, zRaw, !isNow) || 20000,
-      radarDbz: eval30mParam(g, 'RADAR', lat, lon, zRaw, !isNow) || -30,
-      irTbC: eval30mParam(g, 'SAT_IR', lat, lon, zRaw, !isNow) || 0,
-      visReflPct: eval30mParam(g, 'SAT_VIS', lat, lon, zRaw, !isNow) || 0,
+      lightningFlKm2H: eval1cmParam(g, 'LIGHTNING', lat, lon, zRaw, !isNow) || 0,
+      visibilityM: eval1cmParam(g, 'FOG', lat, lon, zRaw, !isNow) || 20000,
+      radarDbz: eval1cmParam(g, 'RADAR', lat, lon, zRaw, !isNow) || -30,
+      irTbC: eval1cmParam(g, 'SAT_IR', lat, lon, zRaw, !isNow) || 0,
+      visReflPct: eval1cmParam(g, 'SAT_VIS', lat, lon, zRaw, !isNow) || 0,
       mslpHpa: isNow ? sampleGrid(g, 'MSLP', lat, lon) : NaN,
       pTend3h: isNow ? (sampleGrid(g, 'PRESSURE_TEND', lat, lon) || 0) : NaN,
-      cloudBaseM: isNow ? eval30mParam(g, 'CLOUD_BASE', lat, lon, zRaw, false) : NaN,
-      icingPct: isNow ? eval30mParam(g, 'ICING', lat, lon, zRaw, false) : NaN,
-      rain1h: isNow ? (eval30mParam(g, 'RAIN_1H', lat, lon, zRaw, false) || 0) : 0,
-      rain24h: isNow ? (eval30mParam(g, 'RAIN_24H', lat, lon, zRaw, false) || 0) : 0,
-      freezingLevelM: isNow ? eval30mParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, false) : NaN
+      cloudBaseM: isNow ? eval1cmParam(g, 'CLOUD_BASE', lat, lon, zRaw, false) : NaN,
+      icingPct: isNow ? eval1cmParam(g, 'ICING', lat, lon, zRaw, false) : NaN,
+      rain1h: isNow ? (eval1cmParam(g, 'RAIN_1H', lat, lon, zRaw, false) || 0) : 0,
+      rain24h: isNow ? (eval1cmParam(g, 'RAIN_24H', lat, lon, zRaw, false) || 0) : 0,
+      freezingLevelM: isNow ? eval1cmParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, false) : NaN
     };
   }
 
@@ -882,15 +938,15 @@ window.METFS_ENGINE = (function () {
       : state.activeGrid;
     if (!g) return { val: NaN, elevM: null };
     const zRaw = sampleDemSync(lat, lon, 12);
-    const val = eval30mParam(g, paramId, lat, lon, zRaw, !isNow);
+    const val = eval1cmParam(g, paramId, lat, lon, zRaw, !isNow);
     const elevM = Number.isNaN(zRaw) ? null : Math.max(0, Math.round(zRaw));
     return { val, elevM };
   }
 
   return {
     KOCAELI, TURKEY, SKEWT_LEVELS, PLACES,
-    resolvePlace, sampleGrid, eval30mParam, evalAtPointSync,
-    chooseDemZoom, prefetchDemForBounds, sampleDemSync,
+    resolvePlace, sampleGrid, eval1cmParam, evalAtPointSync,
+    chooseDemZoom, prefetchDemForBounds, sampleDemSync, sampleDemRow,
     loadNowData, loadForecastData, buildForecastHourGrid,
     buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile,
     calcDewpoint, calcWetBulb

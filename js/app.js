@@ -116,9 +116,17 @@
     keepBuffer: 4
   }).addTo(map);
 
-  const scheduleRedraw = () => requestAnimationFrame(() => R.drawMapOverlay(canvas, map, state));
+  let redrawQueued = false;
+  const scheduleRedraw = () => {
+    if (redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(() => {
+      redrawQueued = false;
+      R.drawMapOverlay(canvas, map, state);
+    });
+  };
   let viewportDebounce = null;
-  function schedule30mViewportRefresh(delayMs = 90) {
+  function scheduleViewportRefresh(delayMs = 90) {
     if (!state.isReady) return;
     if (viewportDebounce) clearTimeout(viewportDebounce);
     viewportDebounce = setTimeout(() => {
@@ -126,12 +134,16 @@
     }, delayMs);
   }
 
-  map.on('move zoom', scheduleRedraw);
-  map.on('moveend zoomend', () => schedule30mViewportRefresh(80));
+  map.on('move zoom', () => {
+    // Cancel any in-flight heavy HD render immediately while user pans/zooms
+    state.renderGen++;
+    scheduleRedraw();
+  });
+  map.on('moveend zoomend', () => scheduleViewportRefresh(70));
   window.addEventListener('resize', () => {
     scheduleRedraw();
     updateChipArrows();
-    schedule30mViewportRefresh(140);
+    scheduleViewportRefresh(140);
   });
 
   map.on('click', async e => {
@@ -142,29 +154,39 @@
     scheduleRedraw();
   });
 
+  let hoverRaf = false;
+  let lastHoverEvent = null;
   map.on('mousemove', e => {
     if (!state.isReady || !state.showHoverValue) {
       hoverReadout.classList.add('hidden');
       return;
     }
-    const { lat, lng } = e.latlng;
-    const { val, elevM } = Engine.evalAtPointSync(lat, lng, state.selectedParameter, state);
-    const formatted = R.formatParamShort(state.selectedParameter, val);
-    if (!formatted) {
-      hoverReadout.classList.add('hidden');
-      return;
-    }
-    const pLabel = PARAMS[state.selectedParameter]?.label || '';
-    const place = Engine.resolvePlace(lat, lng, state.nowData?.obs);
-    hoverReadout.innerHTML = `
-      <div>${place} • ${formatted}</div>
-      <div class="hover-readout-sub">${pLabel}${elevM != null ? ' • ' + elevM + ' m' : ''}</div>
-    `;
-    const cx = Math.min(window.innerWidth - 150, Math.max(12, e.containerPoint.x));
-    const cy = Math.max(52, e.containerPoint.y);
-    hoverReadout.style.left = `${cx}px`;
-    hoverReadout.style.top = `${cy}px`;
-    hoverReadout.classList.remove('hidden');
+    lastHoverEvent = e;
+    if (hoverRaf) return;
+    hoverRaf = true;
+    requestAnimationFrame(() => {
+      hoverRaf = false;
+      const ev = lastHoverEvent;
+      if (!ev || !state.showHoverValue) return;
+      const { lat, lng } = ev.latlng;
+      const { val, elevM } = Engine.evalAtPointSync(lat, lng, state.selectedParameter, state);
+      const formatted = R.formatParamShort(state.selectedParameter, val);
+      if (!formatted) {
+        hoverReadout.classList.add('hidden');
+        return;
+      }
+      const pLabel = PARAMS[state.selectedParameter]?.label || '';
+      const place = Engine.resolvePlace(lat, lng, state.nowData?.obs);
+      hoverReadout.innerHTML = `
+        <div>${place} • ${formatted}</div>
+        <div class="hover-readout-sub">${pLabel}${elevM != null ? ' • ' + elevM + ' m' : ''}</div>
+      `;
+      const cx = Math.min(window.innerWidth - 150, Math.max(12, ev.containerPoint.x));
+      const cy = Math.max(52, ev.containerPoint.y);
+      hoverReadout.style.left = `${cx}px`;
+      hoverReadout.style.top = `${cy}px`;
+      hoverReadout.classList.remove('hidden');
+    });
   });
 
   map.on('mouseout', () => {
@@ -274,25 +296,20 @@
     }
     const gen = ++state.renderGen;
 
-    // 1. Instant 1:1 HD render with currently cached DEM tiles (z7/z10/z12)
-    const layer = R.renderViewport30m(map, state);
-    if (layer) {
+    const applyLayer = layer => {
       state.viewportLayer = layer;
       state.activeScale = layer.scale;
       R.renderLegend(legendCard, state.activeScale);
       scheduleRedraw();
-    }
+    };
 
-    // 2. Download missing ~30 m (z12) / ~120 m (z10) AWS Terrarium tiles for this viewport & re-render!
+    // 1. Progressive 1 cm render (fast ~8 ms preview -> time-sliced 1:1 HD, zero freeze)
+    R.renderViewport1cmProgressive(map, state, gen, applyLayer);
+
+    // 2. Download any missing high-res AWS Terrarium DEM tiles for this viewport & refine!
     Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).then(res => {
       if (res && res.loaded > 0 && gen === state.renderGen && state.isReady) {
-        const refined = R.renderViewport30m(map, state);
-        if (refined) {
-          state.viewportLayer = refined;
-          state.activeScale = refined.scale;
-          R.renderLegend(legendCard, state.activeScale);
-          scheduleRedraw();
-        }
+        R.renderViewport1cmProgressive(map, state, gen, applyLayer);
       }
     }).catch(() => {});
   }
