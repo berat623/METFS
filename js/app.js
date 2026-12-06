@@ -281,7 +281,10 @@
   function syncModeUI() {
     modeBtn.classList.toggle('is-now', state.isNow);
     modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
+    document.body.classList.toggle('is-forecast-mode', !state.isNow);
     nowPillRow.classList.toggle('hidden', !state.isNow);
+    // Avoid duplicate refresh buttons: NOW uses the top-right pill refresh; Forecast uses the side FAB
+    fabRefresh.classList.toggle('hidden', state.isNow);
     nowBottomCard.classList.add('hidden');
     forecastBottomCard.classList.toggle('hidden', state.isNow);
     if (state.isNow && state.nowData) {

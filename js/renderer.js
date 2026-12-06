@@ -428,6 +428,7 @@ window.METFS_RENDERER = (function () {
     el.classList.remove('hidden');
 
     if (scale.categories && scale.categories.length) {
+      el.classList.add('is-categorical');
       el.innerHTML = `
         <div class="legend-unit">${scale.unit}</div>
         <div class="legend-cat-list">
@@ -441,6 +442,8 @@ window.METFS_RENDERER = (function () {
       `;
       return;
     }
+
+    el.classList.remove('is-categorical');
 
     const revColors = [...scale.gradientColors].reverse().map(rgbaCss).join(',');
     const revTicks = [...scale.ticks].reverse();
