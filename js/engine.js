@@ -1200,13 +1200,21 @@ window.METFS_ENGINE = (function () {
         pCol = o.p; validP = true;
       }
 
+      // Apply learned Kalman/MOS station micro-siting bias corrections when available (from data/station_bias.json)
+      const tCorr = o.t - (o.bt || 0);
+      const depCorr = Math.max(0, dep - (o.bd || 0));
+      const tdCorr = tCorr - depCorr;
+      const pColCorr = validP ? (pCol - (o.bp || 0)) : NaN;
+      const wLogCorr = hasW ? Math.max(0, Math.log1p(w) - (o.bw || 0)) : 0;
+      const wCorr = hasW ? Math.expm1(wLogCorr) : 0;
+
       return {
         la: o.la, lo: o.lo, el,
-        t: o.t, td, dep, hasHum,
-        w, hasW, wLog: Math.log1p(w),
-        u: -w * Math.sin(rad),
-        v: -w * Math.cos(rad),
-        pCol, validP,
+        t: tCorr, td: tdCorr, dep: depCorr, hasHum,
+        w: wCorr, hasW, wLog: wLogCorr,
+        u: -wCorr * Math.sin(rad),
+        v: -wCorr * Math.cos(rad),
+        pCol: pColCorr, validP,
         p1, p24, liveP, hasLiveObs,
         sn: o.sn || 0,
         sst: o.sst,

@@ -17,6 +17,7 @@ DATA_DIR = os.path.join(ROOT, "data")
 RADAR_DIR = os.path.join(DATA_DIR, "radar")
 MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
+BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
 
 # Bölgesel MGM MAX radarları (250 km menzil, 880x720) — kompozit kullanılmaz
 RADAR_SITES = ["ist", "brs", "blk", "izm", "mgl", "ant", "zng", "smn", "trb", "erz", "krm", "svs"]
@@ -283,6 +284,156 @@ def collect_regional_radars():
     return [s for s in RADAR_SITES if s in active]
 
 
+def _calc_td(t, rh):
+    r = max(1.0, min(100.0, rh))
+    g = math.log(r / 100.0) + (17.625 * t) / (243.04 + t)
+    return (243.04 * g) / (17.625 - g)
+
+
+def update_kalman_station_bias(all_obs, now_sec):
+    """
+    Arka planda çalışan istasyon bazlı Kalman / MOS mikro-konum sapma öğrenici.
+    Her 5 dakikalık senkronizasyonda her istasyonun 7 en yakın komşusuna göre
+    kalıcı sensör/mikro-konum sapmasını (gündüz/gece T, Td depresyonu, basınç, rüzgar)
+    üstel hareketli ortalama (EMA) ile öğrenip data/station_bias.json dosyasında saklar.
+    """
+    bias_db = {}
+    if os.path.exists(BIAS_JSON):
+        try:
+            with open(BIAS_JSON, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                bias_db = raw.get("stations", {})
+        except Exception:
+            bias_db = {}
+
+    # TSİ (UTC+3) gündüz (06..18) vs gece (18..06) ayrımı
+    tsi_hour = ((now_sec // 3600) + 3) % 24
+    is_day = 6 <= tsi_hour < 18
+    k_t = "btd" if is_day else "btn"
+    k_d = "bdd" if is_day else "bdn"
+
+    # Canlı ortalama deniz seviyesi sütun sıcaklığı (tek tip aktuelBasinc indirgemesi için)
+    t_sl_vals = [o["t"] + 0.0068 * o["el"] for o in all_obs if o.get("t") is not None and o.get("el") is not None]
+    t0_col = max(270.0, min(308.0, (sum(t_sl_vals) / len(t_sl_vals) if t_sl_vals else 12.0) + 273.15))
+
+    # Uzamsal ızgara kovaları (hızlı 7-NN komşu araması için, < 0.05 sn)
+    cell = 0.45
+    buckets = {}
+    pre = []
+    for o in all_obs:
+        t = o.get("t")
+        el = o.get("el")
+        if t is None or el is None:
+            continue
+        dep = None
+        if o.get("td") is not None:
+            dep = max(0.0, t - o["td"])
+        elif o.get("rh") is not None:
+            dep = max(0.0, t - _calc_td(t, o["rh"]))
+        pcol = None
+        if o.get("pa") is not None and 550 <= o["pa"] <= 1065:
+            c = o["pa"] * ((1.0 - (0.0065 * el) / t0_col) ** -5.25588)
+            if 955 <= c <= 1055:
+                pcol = c
+        elif o.get("s") == "METAR" and o.get("p") is not None and 955 <= o["p"] <= 1055:
+            pa_m = o["p"] * ((1.0 - (0.0065 * el) / 288.15) ** 5.25588)
+            c = pa_m * ((1.0 - (0.0065 * el) / t0_col) ** -5.25588)
+            if 955 <= c <= 1055:
+                pcol = c
+        elif o.get("p") is not None and 955 <= o["p"] <= 1055:
+            pcol = o["p"]
+        wlog = math.log1p(max(0.0, o["w"])) if o.get("w") is not None else None
+        key = f"{o.get('s','')}:{o.get('n','')}"
+        item = {"o": o, "k": key, "la": o["la"], "lo": o["lo"], "el": el, "t": t, "dep": dep, "pcol": pcol, "wlog": wlog}
+        pre.append(item)
+        bk = (int(math.floor(o["lo"] / cell)), int(math.floor(o["la"] / cell)))
+        buckets.setdefault(bk, []).append(item)
+
+    alpha = 0.015  # ~5.5 saatlik yarı ömür (her 5 dk adımda yumuşak öğrenme)
+    updated_count = 0
+
+    for a in pre:
+        bx = int(math.floor(a["lo"] / cell))
+        by = int(math.floor(a["la"] / cell))
+        nb = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for b in buckets.get((bx + dx, by + dy), ()):
+                    if b is a:
+                        continue
+                    dla = b["la"] - a["la"]
+                    dlo = (b["lo"] - a["lo"]) * 0.76
+                    d2 = dla * dla + dlo * dlo
+                    if d2 <= 0.40 * 0.40:
+                        nb.append((d2, b))
+        if len(nb) < 3:
+            continue
+        nb.sort(key=lambda x: x[0])
+
+        st = bias_db.get(a["k"])
+        if not isinstance(st, dict):
+            st = {"btd": 0.0, "btn": 0.0, "bdd": 0.0, "bdn": 0.0, "bp": 0.0, "bw": 0.0, "n": 0}
+
+        # 1. Sıcaklık yenilik artığı (7-NN yerel medyan)
+        tv = [b["t"] + 0.0068 * (b["el"] - a["el"]) for _, b in nb[:9]]
+        if len(tv) >= 3:
+            tv.sort()
+            rt = max(-4.0, min(4.0, a["t"] - tv[len(tv) // 2]))
+            st[k_t] = round(max(-3.0, min(3.0, (1.0 - alpha) * st.get(k_t, 0.0) + alpha * rt)), 3)
+
+        # 2. Çiğ noktası depresyonu artığı
+        if a["dep"] is not None:
+            dv = [b["dep"] + 0.0020 * (b["el"] - a["el"]) for _, b in nb[:11] if b["dep"] is not None][:7]
+            if len(dv) >= 3:
+                dv.sort()
+                rd = max(-5.0, min(5.0, a["dep"] - dv[len(dv) // 2]))
+                st[k_d] = round(max(-4.0, min(4.0, (1.0 - alpha) * st.get(k_d, 0.0) + alpha * rd)), 3)
+
+        # 3. Basınç kalibrasyon artığı
+        if a["pcol"] is not None:
+            pv = [b["pcol"] for _, b in nb[:14] if b["pcol"] is not None][:7]
+            if len(pv) >= 3:
+                pv.sort()
+                rp = max(-4.5, min(4.5, a["pcol"] - pv[len(pv) // 2]))
+                st["bp"] = round(max(-3.5, min(3.5, (1.0 - alpha) * st.get("bp", 0.0) + alpha * rp)), 3)
+
+        # 4. Rüzgar maruziyet / siperlenme artığı (log1p uzayında)
+        if a["wlog"] is not None:
+            wv = [b["wlog"] for _, b in nb[:14] if b["wlog"] is not None][:7]
+            if len(wv) >= 3:
+                wv.sort()
+                rw = max(-1.2, min(1.2, a["wlog"] - wv[len(wv) // 2]))
+                st["bw"] = round(max(-0.85, min(0.85, (1.0 - alpha) * st.get("bw", 0.0) + alpha * rw)), 3)
+
+        st["n"] = min(5000, int(st.get("n", 0)) + 1)
+        bias_db[a["k"]] = st
+        updated_count += 1
+
+        # Yeterli örnek biriktiğinde (n >= 6) güven ağırlıklı sapmayı istasyona göm (soğuk başlangıç korumalı)
+        if st["n"] >= 6:
+            conf = min(1.0, st["n"] / 48.0) * 0.75
+            bt = round(st.get(k_t, 0.0) * conf, 2)
+            bd = round(st.get(k_d, 0.0) * conf, 2)
+            bp = round(st.get("bp", 0.0) * conf, 2)
+            bw = round(st.get("bw", 0.0) * conf, 2)
+            if abs(bt) >= 0.05:
+                a["o"]["bt"] = bt
+            if abs(bd) >= 0.05:
+                a["o"]["bd"] = bd
+            if abs(bp) >= 0.05:
+                a["o"]["bp"] = bp
+            if abs(bw) >= 0.03:
+                a["o"]["bw"] = bw
+
+    try:
+        with open(BIAS_JSON, "w", encoding="utf-8") as f:
+            json.dump({"updatedEpochSec": now_sec, "stations": bias_db}, f, ensure_ascii=False, separators=(",", ":"))
+    except Exception as e:
+        print(f"Kalman bias kayit uyarisi: {e}")
+    return updated_count
+
+
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     meta = load_mgm_meta()
@@ -292,6 +443,7 @@ def main():
 
     all_obs = mgm_obs + metar_obs
     now_sec = int(time.time())
+    bias_n = update_kalman_station_bias(all_obs, now_sec) if all_obs else 0
     payload = {
         "updatedEpochSec": now_sec,
         "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
@@ -301,7 +453,7 @@ def main():
     if all_obs:
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, MAX Radarlar={radars}")
+        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, MAX Radarlar={radars}")
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
 

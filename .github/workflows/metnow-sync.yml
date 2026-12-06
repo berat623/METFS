@@ -79,10 +79,10 @@ jobs:
 
             timeout 200 python scripts/metnow-sync.py || echo "Senkron betiği hata verdi, sonraki turda tekrar denenecek."
 
-            # data/now.json + data/radar/ -> tek commit'lik `data` dalı (main'e dokunmaz)
+            # data/now.json + data/station_bias.json + data/radar/ -> tek commit'lik `data` dalı (main'e dokunmaz)
             if [ -f data/now.json ]; then
               rm -f "$IDX"
-              GIT_INDEX_FILE="$IDX" git add -f data/now.json data/radar
+              GIT_INDEX_FILE="$IDX" git add -f data/now.json data/station_bias.json data/radar 2>/dev/null || GIT_INDEX_FILE="$IDX" git add -f data/now.json data/radar
               TREE=$(GIT_INDEX_FILE="$IDX" git write-tree)
               if [ "$TREE" = "$LAST_TREE" ]; then
                 echo "Verilerde değişiklik yok."
