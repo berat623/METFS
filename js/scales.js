@@ -160,12 +160,14 @@ window.METFS_SCALES = (function () {
     return spec;
   }
 
-  function buildTemperatureScale(paramId) {
-    const isDew = paramId === 'DEWPOINT';
-    const lo = isDew ? -16 : -10;
-    const hi = isDew ? 24 : 38;
-    const ticks = isDew ? [-16, -6, 4, 14, 24] : [-10, 2, 14, 26, 38];
-    const stops = isDew ? [
+  function buildTemperatureScale(paramId, dataMin, dataMax) {
+    const lo = Math.floor(((Number.isFinite(dataMin) ? dataMin : -4) - 1) / 2) * 2;
+    const rawHi = Math.ceil(((Number.isFinite(dataMax) ? dataMax : 24) + 1) / 2) * 2;
+    const rawSpan = Math.max(12, rawHi - lo);
+    const tickStep = rawSpan <= 12 ? 3 : rawSpan <= 16 ? 4 : rawSpan <= 20 ? 5 : rawSpan <= 24 ? 6 : rawSpan <= 32 ? 8 : 10;
+    const hi = lo + tickStep * 4;
+    const ticks = [lo, lo + tickStep, lo + tickStep * 2, lo + tickStep * 3, hi];
+    const stops = paramId === 'DEWPOINT' ? [
       rgba(92, 64, 153, 235), rgba(69, 117, 180, 235), rgba(79, 179, 191, 235),
       rgba(102, 194, 130, 235), rgba(214, 214, 92, 235), rgba(244, 143, 66, 235), rgba(215, 48, 39, 235)
     ] : [
@@ -176,13 +178,13 @@ window.METFS_SCALES = (function () {
     return makeSpec({ parameter: paramId, minVal: lo, maxVal: hi, unit: '°C', ticks, gradientColors: stops, lut: buildLut(stops) });
   }
 
-  function build(paramId) {
+  function build(paramId, dataMin = -2, dataMax = 22) {
     switch (paramId) {
       case 'TEMPERATURE':
       case 'FEELS_LIKE':
       case 'DEWPOINT':
       case 'WET_BULB':
-        return buildTemperatureScale(paramId);
+        return buildTemperatureScale(paramId, dataMin, dataMax);
       case 'HUMIDITY': {
         const st = [rgba(217, 149, 75, 225), rgba(238, 206, 128, 225), rgba(194, 230, 153, 225), rgba(102, 194, 164, 225), rgba(44, 143, 196, 225), rgba(13, 71, 161, 235)];
         return makeSpec({ parameter: paramId, minVal: 0, maxVal: 100, unit: '%', ticks: [0, 25, 50, 75, 100], gradientColors: st, lut: buildLut(st) });

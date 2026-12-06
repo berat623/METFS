@@ -16,6 +16,7 @@
     errorMessage: null,
     selectedParameter: 'TEMPERATURE',
     activeScale: null,
+    lockedScales: {},
     showWindArrows: true,
     showMapValues: localStorage.getItem('metfs_show_map_values') !== '0',
     showHoverValue: localStorage.getItem('metfs_show_hover_value') !== '0',
@@ -97,12 +98,12 @@
   const btnPlay = document.getElementById('btn-play');
   const btnPlayIcon = document.getElementById('btn-play-icon');
 
-  // ---- Initialize Leaflet Map (MainScreen.kt settings) ----
+  // ---- Initialize Leaflet Map (MainScreen.kt settings, zoom up to 1 cm scale) ----
   const map = L.map('map-root', {
     center: [Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON],
     zoom: 10.2,
     minZoom: 5.5,
-    maxZoom: 18,
+    maxZoom: 22,
     zoomControl: false,
     attributionControl: false,
     maxBounds: [[34.5, 24.5], [44.0, 46.0]],
@@ -110,7 +111,8 @@
   });
 
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
+    maxNativeZoom: 19,
+    maxZoom: 22,
     keepBuffer: 4
   }).addTo(map);
 
@@ -272,7 +274,7 @@
     }
     const gen = ++state.renderGen;
 
-    // 1. Instant HD render with currently cached DEM tiles (z7/z10/z12)
+    // 1. Instant 1:1 HD render with currently cached DEM tiles (z7/z10/z12)
     const layer = R.renderViewport30m(map, state);
     if (layer) {
       state.viewportLayer = layer;
@@ -281,7 +283,7 @@
       scheduleRedraw();
     }
 
-    // 2. Download missing ~30 m (z12) / ~120 m (z10) AWS Terrarium tiles for this viewport & re-render crisp 30 m!
+    // 2. Download missing ~30 m (z12) / ~120 m (z10) AWS Terrarium tiles for this viewport & re-render!
     Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).then(res => {
       if (res && res.loaded > 0 && gen === state.renderGen && state.isReady) {
         const refined = R.renderViewport30m(map, state);

@@ -58,20 +58,38 @@ window.METFS_RENDERER = (function () {
     const e = Math.min(dom.LON_MAX, mapBounds.getEast());
     if (n <= s || e <= w) return null;
 
-    // Project clipped bounds to screen pixels to render at crisp native HD resolution
+    // Project clipped bounds to screen pixels at full 1:1 native resolution (sub-meter / 1 cm zoom ready)
     const nwPx = map.latLngToContainerPoint([n, w]);
     const sePx = map.latLngToContainerPoint([s, e]);
     const spanX = Math.max(16, Math.round(sePx.x - nwPx.x));
     const spanY = Math.max(16, Math.round(sePx.y - nwPx.y));
 
-    // Cap pixel budget (~480k pixels = ~35 ms on JS main thread, razor-sharp 30 m on phone & desktop)
-    const maxPixels = window.innerWidth <= 768 ? 260000 : 480000;
+    const maxPixels = window.innerWidth <= 768 ? 650000 : 1200000;
     const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
     const cw = Math.max(48, Math.round(spanX * scaleDown));
     const ch = Math.max(48, Math.round(spanY * scaleDown));
 
     const demZ = Engine.chooseDemZoom(map.getZoom());
-    const scale = buildScale(paramId);
+
+    // Lock scale once per mode+parameter using full domain min/max -> vibrant contrast AND zero legend jumping!
+    const scaleKey = (isNow ? 'now_' : 'fc_') + paramId;
+    let scale = state.lockedScales?.[scaleKey];
+    if (!scale) {
+      let gMin = Infinity, gMax = -Infinity;
+      const refArr = baseGrid[paramId] || baseGrid.TEMPERATURE;
+      if (refArr) {
+        for (let k = 0; k < refArr.length; k++) {
+          const v = refArr[k];
+          if (!Number.isNaN(v)) {
+            if (v < gMin) gMin = v;
+            if (v > gMax) gMax = v;
+          }
+        }
+      }
+      if (!Number.isFinite(gMin)) { gMin = -2; gMax = 22; }
+      scale = buildScale(paramId, gMin, gMax);
+      if (state.lockedScales) state.lockedScales[scaleKey] = scale;
+    }
 
     // Precompute lon array (linear in Web Mercator X)
     const lons = new Float64Array(cw);
@@ -174,44 +192,28 @@ window.METFS_RENDERER = (function () {
   function drawMapValueLabels(ctx, map, state, w, h) {
     const Engine = window.METFS_ENGINE;
     const paramId = state.selectedParameter;
-    const placed = [];
-    const minDistPx = 72;
+    const stepPx = window.innerWidth <= 768 ? 88 : 104;
 
     ctx.save();
-    ctx.font = '600 11.5px Poppins, sans-serif';
+    ctx.font = '600 12px Poppins, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(8, 12, 20, 0.85)';
+    ctx.lineWidth = 3.2;
+    ctx.fillStyle = '#FFFFFF';
 
-    // Draw values on known places inside the current viewport without overlapping
-    for (const p of Engine.PLACES) {
-      const pt = map.latLngToContainerPoint([p[1], p[2]]);
-      if (pt.x < 45 || pt.x > w - 45 || pt.y < 70 || pt.y > h - 105) continue;
-      let tooClose = false;
-      for (const prev of placed) {
-        if (Math.hypot(pt.x - prev.x, pt.y - prev.y) < minDistPx) { tooClose = true; break; }
+    // Ventusky-style clean floating numbers on a uniform screen grid (no boxes, no city names)
+    for (let sy = 84; sy < h - 108; sy += stepPx) {
+      for (let sx = 54; sx < w - 54; sx += stepPx) {
+        const ll = map.containerPointToLatLng([sx, sy]);
+        const { val } = Engine.evalAtPointSync(ll.lat, ll.lng, paramId, state);
+        const txt = formatParamShort(paramId, val);
+        if (!txt) continue;
+
+        ctx.strokeText(txt, sx, sy);
+        ctx.fillText(txt, sx, sy);
       }
-      if (tooClose) continue;
-
-      const { val } = Engine.evalAtPointSync(p[1], p[2], paramId, state);
-      const txt = formatParamShort(paramId, val);
-      if (!txt) continue;
-
-      placed.push({ x: pt.x, y: pt.y });
-      const label = `${p[0]} ${txt}`;
-      const tw = ctx.measureText(label).width;
-      const bw = tw + 12, bh = 20;
-
-      ctx.fillStyle = 'rgba(13, 17, 24, 0.76)';
-      ctx.beginPath();
-      ctx.roundRect(pt.x - bw / 2, pt.y - bh / 2, bw, bh, 6);
-      ctx.fill();
-
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fillText(label, pt.x, pt.y + 0.5);
     }
     ctx.restore();
   }
@@ -257,12 +259,9 @@ window.METFS_RENDERER = (function () {
       ctx.restore();
     }
 
-    // Wind Arrows (WeatherMapOverlay.kt white arrow + dark halo)
+    // Wind Arrows (WeatherMapOverlay.kt white arrow + dark halo) — all of Türkiye in METFS NOW!
     if (state.showWindArrows) {
-      const windGrid = state.isNow
-        ? (zoom >= 9.0 ? state.nowData?.marmaraGrid : state.nowData?.trGrid)
-        : state.activeGrid;
-      if (windGrid) drawWindArrows(ctx, map, windGrid, w, h);
+      drawWindArrows(ctx, map, state, w, h);
     }
 
     // Optional: Map value labels at places (controlled by Settings)
@@ -293,9 +292,18 @@ window.METFS_RENDERER = (function () {
     }
   }
 
-  function drawWindArrows(ctx, map, grid, w, h) {
+  function drawWindArrows(ctx, map, state, w, h) {
+    const Engine = window.METFS_ENGINE;
+    const isNow = state.isNow;
+    const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
+    const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
+    if (!baseGrid) return;
+
     const spacingPx = 36;
-    const d = grid.domain;
+    const dBase = baseGrid.domain;
+    const dFine = fineGrid ? fineGrid.domain : null;
+    const useFine = Boolean(fineGrid && map.getZoom() >= 8.5);
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -303,9 +311,11 @@ window.METFS_RENDERER = (function () {
     for (let sy = 56; sy < h - 90; sy += spacingPx) {
       for (let sx = 40; sx < w - 40; sx += spacingPx) {
         const ll = map.containerPointToLatLng([sx, sy]);
-        if (ll.lat < d.LAT_MIN || ll.lat > d.LAT_MAX || ll.lng < d.LON_MIN || ll.lng > d.LON_MAX) continue;
-        const u = window.METFS_ENGINE.sampleGrid(grid, 'WIND_U', ll.lat, ll.lng);
-        const v = window.METFS_ENGINE.sampleGrid(grid, 'WIND_V', ll.lat, ll.lng);
+        if (ll.lat < dBase.LAT_MIN || ll.lat > dBase.LAT_MAX || ll.lng < dBase.LON_MIN || ll.lng > dBase.LON_MAX) continue;
+        const g = (useFine && ll.lat >= dFine.LAT_MIN && ll.lat <= dFine.LAT_MAX && ll.lng >= dFine.LON_MIN && ll.lng <= dFine.LON_MAX)
+          ? fineGrid : baseGrid;
+        const u = Engine.sampleGrid(g, 'WIND_U', ll.lat, ll.lng);
+        const v = Engine.sampleGrid(g, 'WIND_V', ll.lat, ll.lng);
         if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
         const spd = Math.hypot(u, v);
         if (spd < 1.5) continue;
