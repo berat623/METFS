@@ -488,14 +488,15 @@ def sync_ukmo_grid():
 
     run_avail = int(meta.get("last_run_availability_time") or 0)
     run_init = int(meta.get("last_run_initialisation_time") or 0)
-    if os.path.exists(UKMO_JSON) and run_avail > 0:
+    if os.path.exists(UKMO_JSON) and run_init > 0:
         try:
             with open(UKMO_JSON, "r", encoding="utf-8") as f:
                 cur = json.load(f)
+            avail_delta = run_avail - int(cur.get("runAvailSec") or 0)
             if (
                 cur.get("schemaVer") == SCHEMA_VER
                 and cur.get("runInitSec") == run_init
-                and cur.get("runAvailSec") == run_avail
+                and avail_delta < 1800
                 and len(cur.get("points") or []) >= 60
             ):
                 return f"up-to-date(init={run_init})"
@@ -537,15 +538,16 @@ def sync_ukmo_grid():
         )
         raw_chunk = None
         last_err = ""
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": UA})
-                with urllib.request.urlopen(req, timeout=40) as resp:
+                with urllib.request.urlopen(req, timeout=25) as resp:
                     raw_chunk = resp.read()
                 break
             except Exception as exc:
                 last_err = str(exc)
-                time.sleep(3.5 * (attempt + 1))
+                if attempt == 0:
+                    time.sleep(2.5)
         if not raw_chunk:
             print(f"UKMO chunk={c0} hata: {last_err}")
             return f"fetch-failed(chunk={c0})"
@@ -609,7 +611,6 @@ def main():
     all_obs = mgm_obs + metar_obs
     now_sec = int(time.time())
     bias_n = update_kalman_station_bias(all_obs, now_sec) if all_obs else 0
-    ukmo_status = sync_ukmo_grid()
     payload = {
         "updatedEpochSec": now_sec,
         "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
@@ -619,9 +620,11 @@ def main():
     if all_obs:
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}")
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
+    ukmo_status = sync_ukmo_grid()
+    if all_obs:
+        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}")
 
 
 if __name__ == "__main__":
