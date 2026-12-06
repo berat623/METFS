@@ -146,10 +146,14 @@
     scheduleViewportRefresh(140);
   });
 
+  const isTouchPrimary = window.matchMedia('(hover: none)').matches || window.matchMedia('(pointer: coarse)').matches;
+
   map.on('click', async e => {
     if (!state.isReady) return;
+    hoverReadout.classList.add('hidden');
     const { lat, lng } = e.latlng;
     state.tappedPoint = await Engine.buildPointReadout(lat, lng, state);
+    document.body.classList.add('point-open');
     renderPointCardUI();
     scheduleRedraw();
   });
@@ -157,7 +161,7 @@
   let hoverRaf = false;
   let lastHoverEvent = null;
   map.on('mousemove', e => {
-    if (!state.isReady || !state.showHoverValue) {
+    if (isTouchPrimary || !state.isReady || !state.showHoverValue) {
       hoverReadout.classList.add('hidden');
       return;
     }
@@ -325,6 +329,7 @@
     R.renderPointCard(pointCard, state.tappedPoint, state, {
       onDismiss: () => {
         state.tappedPoint = null;
+        document.body.classList.remove('point-open');
         pointCard.classList.add('hidden');
         scheduleRedraw();
       },

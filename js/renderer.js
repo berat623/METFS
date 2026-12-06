@@ -248,20 +248,20 @@ window.METFS_RENDERER = (function () {
   function drawMapValueLabels(ctx, map, state, w, h) {
     const Engine = window.METFS_ENGINE;
     const paramId = state.selectedParameter;
-    const stepPx = window.innerWidth <= 768 ? 88 : 104;
+    const stepPx = window.innerWidth <= 768 ? 56 : 64;
 
     ctx.save();
-    ctx.font = '600 12px Poppins, sans-serif';
+    ctx.font = '600 11.5px Poppins, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(8, 12, 20, 0.85)';
-    ctx.lineWidth = 3.2;
+    ctx.strokeStyle = 'rgba(8, 12, 20, 0.86)';
+    ctx.lineWidth = 3;
     ctx.fillStyle = '#FFFFFF';
 
-    // Ventusky-style clean floating numbers on a uniform screen grid (no boxes, no city names)
-    for (let sy = 84; sy < h - 108; sy += stepPx) {
-      for (let sx = 54; sx < w - 54; sx += stepPx) {
+    // Ventusky-style dense clean floating numbers on a uniform screen grid
+    for (let sy = 68; sy < h - 92; sy += stepPx) {
+      for (let sx = 42; sx < w - 42; sx += stepPx) {
         const ll = map.containerPointToLatLng([sx, sy]);
         const { val } = Engine.evalAtPointSync(ll.lat, ll.lng, paramId, state);
         const txt = formatParamShort(paramId, val);

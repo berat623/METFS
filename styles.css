@@ -1217,6 +1217,16 @@ input[type="checkbox"].m3-switch:checked::after {
   background: var(--on-primary);
 }
 
+@media (max-width: 768px) {
+  body.point-open .legend-card,
+  body.point-open .right-fabs,
+  body.point-open .hover-readout {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 0.15s ease;
+  }
+}
+
 @media (max-width: 600px) {
   .legend-card {
     left: 8px;
