@@ -10,4 +10,5 @@ Desktop.ini
 # Canli veri main yerine `data` dalinda tutulur (bkz. .github/workflows/metnow-sync.yml)
 data/now.json
 data/station_bias.json
+data/ukmo_grid.json
 data/radar/

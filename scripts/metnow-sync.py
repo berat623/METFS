@@ -18,6 +18,7 @@ RADAR_DIR = os.path.join(DATA_DIR, "radar")
 MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
 BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
+UKMO_JSON = os.path.join(DATA_DIR, "ukmo_grid.json")
 
 # Bölgesel MGM MAX radarları (250 km menzil, 880x720) — kompozit kullanılmaz
 RADAR_SITES = ["ist", "brs", "blk", "izm", "mgl", "ant", "zng", "smn", "trb", "erz", "krm", "svs"]
@@ -467,6 +468,123 @@ def update_kalman_station_bias(all_obs, now_sec):
     return updated_count
 
 
+def sync_ukmo_grid():
+    """
+    Open-Meteo UKMO 10 km deterministik modelinin en son çalıştırmasını (00Z/06Z/12Z/18Z)
+    meta.json üzerinden kontrol eder; yeni çalıştırma çıktığı anda 10x12 (120 nokta) ızgarayı
+    tek seferde indirip data/ukmo_grid.json olarak önbelleğe alır.
+    Böylece tarayıcı kullanıcıları Open-Meteo HTTP 429 limitine ASLA takılmaz!
+    """
+    meta_url = "https://api.open-meteo.com/data/ukmo_global_deterministic_10km/static/meta.json"
+    raw_meta = http_get(meta_url, timeout=15)
+    if not raw_meta:
+        return "meta-skip"
+    try:
+        meta = json.loads(raw_meta.decode("utf-8"))
+    except Exception:
+        return "meta-parse-err"
+
+    run_avail = int(meta.get("last_run_availability_time") or 0)
+    run_init = int(meta.get("last_run_initialisation_time") or 0)
+    if os.path.exists(UKMO_JSON) and run_avail > 0:
+        try:
+            with open(UKMO_JSON, "r", encoding="utf-8") as f:
+                cur = json.load(f)
+            if cur.get("runAvailSec") == run_avail and len(cur.get("points") or []) >= 60:
+                return f"up-to-date(init={run_init})"
+        except Exception:
+            pass
+
+    rows, cols = 10, 12
+    lat_min, lat_max = 39.55, 41.25
+    lon_min, lon_max = 28.05, 30.40
+    lats, lons = [], []
+    for j in range(rows):
+        la = lat_max - (j / (rows - 1)) * (lat_max - lat_min)
+        for i in range(cols):
+            lo = lon_min + (i / (cols - 1)) * (lon_max - lon_min)
+            lats.append(f"{la:.3f}")
+            lons.append(f"{lo:.3f}")
+
+    vars_str = ",".join([
+        "temperature_2m", "relative_humidity_2m", "dew_point_2m", "apparent_temperature",
+        "precipitation", "snowfall", "weather_code",
+        "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
+        "visibility", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m", "cape", "pressure_msl",
+        "temperature_925hPa", "relative_humidity_925hPa", "geopotential_height_925hPa",
+        "temperature_850hPa", "relative_humidity_850hPa", "geopotential_height_850hPa",
+        "temperature_700hPa", "relative_humidity_700hPa", "geopotential_height_700hPa",
+        "temperature_500hPa", "wind_speed_500hPa", "wind_direction_500hPa", "geopotential_height_500hPa"
+    ])
+
+    all_pts = []
+    chunk_size = 40
+    for c0 in range(0, len(lats), chunk_size):
+        la_s = ",".join(lats[c0:c0 + chunk_size])
+        lo_s = ",".join(lons[c0:c0 + chunk_size])
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={la_s}&longitude={lo_s}"
+            f"&hourly={vars_str}&models=ukmo_global_deterministic_10km"
+            f"&forecast_days=8&timezone=UTC&timeformat=unixtime"
+        )
+        raw_chunk = None
+        for attempt in range(3):
+            raw_chunk = http_get(url, timeout=35)
+            if raw_chunk:
+                break
+            time.sleep(2.5 * (attempt + 1))
+        if not raw_chunk:
+            return "fetch-failed"
+        try:
+            parsed = json.loads(raw_chunk.decode("utf-8"))
+        except Exception:
+            return "json-failed"
+        arr = parsed if isinstance(parsed, list) else [parsed]
+        all_pts.extend(arr)
+        if c0 + chunk_size < len(lats):
+            time.sleep(1.2)
+
+    if len(all_pts) != rows * cols:
+        return f"incomplete({len(all_pts)})"
+
+    # Trim trailing null hours beyond UKMO 169h horizon & compact numbers to 1 decimal
+    t0 = all_pts[0].get("hourly", {}).get("temperature_2m", [])
+    valid_h = 0
+    for h_i, v in enumerate(t0):
+        if v is not None:
+            valid_h = h_i + 1
+    max_h = max(24, min(169, valid_h))
+
+    compact_pts = []
+    for item in all_pts:
+        hr_in = item.get("hourly", {})
+        hr_out = {}
+        for k, arr in hr_in.items():
+            if not isinstance(arr, list):
+                continue
+            sl = arr[:max_h]
+            if k == "time":
+                hr_out[k] = sl
+            else:
+                hr_out[k] = [round(v, 1) if isinstance(v, float) else v for v in sl]
+        compact_pts.append({
+            "elevation": round(float(item.get("elevation") or 0), 1),
+            "hourly": hr_out,
+        })
+
+    out_obj = {
+        "rows": rows,
+        "cols": cols,
+        "runInitSec": run_init,
+        "runAvailSec": run_avail,
+        "updatedEpochSec": int(time.time()),
+        "points": compact_pts,
+    }
+    with open(UKMO_JSON, "w", encoding="utf-8") as f:
+        json.dump(out_obj, f, ensure_ascii=False, separators=(",", ":"))
+    return f"updated(pts={len(compact_pts)},h={max_h},init={run_init})"
+
+
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     meta = load_mgm_meta()
@@ -477,6 +595,7 @@ def main():
     all_obs = mgm_obs + metar_obs
     now_sec = int(time.time())
     bias_n = update_kalman_station_bias(all_obs, now_sec) if all_obs else 0
+    ukmo_status = sync_ukmo_grid()
     payload = {
         "updatedEpochSec": now_sec,
         "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
@@ -486,7 +605,7 @@ def main():
     if all_obs:
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, MAX Radarlar={radars}")
+        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}")
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
 

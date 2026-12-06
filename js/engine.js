@@ -2182,37 +2182,101 @@ window.METFS_ENGINE = (function () {
     return { sinAlt, cosAlt, sinAz, cosAz };
   }
 
-  // ---- METFS 1 CM: UKMO Global Deterministic 10 km (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
-  async function loadForecastData(onProgress, nowData = null) {
-    if (onProgress) onProgress(0.15);
-    const rows = 10, cols = 12;
-    const lats = [], lons = [], latNums = [], lonNums = [];
-    for (let j = 0; j < rows; j++) {
-      const lat = KOCAELI.LAT_MAX - (j / (rows - 1)) * (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN);
-      for (let i = 0; i < cols; i++) {
-        const lon = KOCAELI.LON_MIN + (i / (cols - 1)) * (KOCAELI.LON_MAX - KOCAELI.LON_MIN);
-        latNums.push(lat); lonNums.push(lon);
-        lats.push(lat.toFixed(3));
-        lons.push(lon.toFixed(3));
+  // Resilient JSON fetch with automatic exponential backoff for HTTP 429 / transient 5xx
+  async function fetchJsonWithRetry(url, errPrefix, maxTries = 3) {
+    let lastStatus = 0;
+    for (let attempt = 0; attempt < maxTries; attempt++) {
+      try {
+        const res = await fetch(url);
+        if (res.ok) return await res.json();
+        lastStatus = res.status;
+        if (res.status === 429 || res.status >= 500) {
+          await new Promise(r => setTimeout(r, 1400 * Math.pow(2, attempt)));
+          continue;
+        }
+        throw new Error(`${errPrefix} (HTTP ${res.status})`);
+      } catch (err) {
+        if (attempt === maxTries - 1) {
+          throw err instanceof Error ? err : new Error(`${errPrefix} (HTTP ${lastStatus || 'Ağ'})`);
+        }
+        await new Promise(r => setTimeout(r, 1200 * (attempt + 1)));
       }
     }
-    const vars = [
-      'temperature_2m', 'relative_humidity_2m', 'dew_point_2m', 'apparent_temperature',
-      'precipitation', 'snowfall', 'weather_code',
-      'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
-      'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl',
-      'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
-      'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
-      'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
-      'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa', 'geopotential_height_500hPa'
-    ].join(',');
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
+    throw new Error(`${errPrefix} (HTTP ${lastStatus})`);
+  }
 
-    if (onProgress) onProgress(0.35);
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Tahmin verisi indirilemedi (HTTP ' + res.status + ')');
-    const raw = await res.json();
-    const list = Array.isArray(raw) ? raw : [raw];
+  // ---- METFS 1 CM: Latest Deterministic 10 km Grid (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
+  // Priority 1: Pre-synced CDN data/ukmo_grid.json (auto-updated on every 00Z/06Z/12Z/18Z run -> ZERO HTTP 429!)
+  // Priority 2: Polite chunked Open-Meteo fallback with retry if CDN cache is missing or stale.
+  async function loadForecastData(onProgress, nowData = null) {
+    if (onProgress) onProgress(0.15);
+    let rows = 10, cols = 12, list = null, runInitSec = 0;
+
+    // 1. Try instant CDN-cached latest run from our own `data` branch (zero Open-Meteo rate limit!)
+    try {
+      const cRes = await fetch('data/ukmo_grid.json?t=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
+      if (cRes.ok) {
+        const cached = await cRes.json();
+        const pts = cached?.points;
+        const times0 = pts?.[0]?.hourly?.time;
+        const nowSecChk = Math.floor(Date.now() / 1000);
+        if (Array.isArray(pts) && pts.length >= 48 && Array.isArray(times0) && times0[times0.length - 1] > nowSecChk + 3600) {
+          rows = cached.rows || 10;
+          cols = cached.cols || 12;
+          list = pts;
+          runInitSec = cached.runInitSec || times0[0];
+        }
+      }
+    } catch {}
+
+    const latNums = [], lonNums = [];
+    if (!list) {
+      // Fallback: compact 7x9 = 63-pt grid fetched in 2 polite chunks with HTTP 429 retry
+      rows = 7; cols = 9;
+      const lats = [], lons = [];
+      for (let j = 0; j < rows; j++) {
+        const lat = KOCAELI.LAT_MAX - (j / (rows - 1)) * (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN);
+        for (let i = 0; i < cols; i++) {
+          const lon = KOCAELI.LON_MIN + (i / (cols - 1)) * (KOCAELI.LON_MAX - KOCAELI.LON_MIN);
+          latNums.push(lat); lonNums.push(lon);
+          lats.push(lat.toFixed(3));
+          lons.push(lon.toFixed(3));
+        }
+      }
+      const vars = [
+        'temperature_2m', 'relative_humidity_2m', 'dew_point_2m', 'apparent_temperature',
+        'precipitation', 'snowfall', 'weather_code',
+        'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
+        'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl',
+        'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
+        'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
+        'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
+        'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa', 'geopotential_height_500hPa'
+      ].join(',');
+      if (onProgress) onProgress(0.35);
+      list = [];
+      const half = Math.ceil(lats.length / 2);
+      for (let s0 = 0; s0 < lats.length; s0 += half) {
+        const laPart = lats.slice(s0, s0 + half).join(',');
+        const loPart = lons.slice(s0, s0 + half).join(',');
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${laPart}&longitude=${loPart}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
+        const raw = await fetchJsonWithRetry(url, 'Tahmin verisi indirilemedi', 3);
+        const arr = Array.isArray(raw) ? raw : [raw];
+        list.push(...arr);
+        if (s0 + half < lats.length) {
+          if (onProgress) onProgress(0.58);
+          await new Promise(r => setTimeout(r, 450));
+        }
+      }
+    } else {
+      for (let j = 0; j < rows; j++) {
+        const lat = KOCAELI.LAT_MAX - (j / (rows - 1)) * (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN);
+        for (let i = 0; i < cols; i++) {
+          const lon = KOCAELI.LON_MIN + (i / (cols - 1)) * (KOCAELI.LON_MAX - KOCAELI.LON_MIN);
+          latNums.push(lat); lonNums.push(lon);
+        }
+      }
+    }
     if (onProgress) onProgress(0.75);
 
     const timesAll = list[0].hourly.time;
@@ -2580,7 +2644,14 @@ window.METFS_ENGINE = (function () {
     };
   }
 
+  const locTableCache = new Map();
+
   async function fetchLocationForecastTable(lat, lon, locationName, elevOverrideM = null) {
+    const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)},${elevOverrideM ?? 'auto'}`;
+    const hit = locTableCache.get(cacheKey);
+    if (hit && (Date.now() - hit.ts) < 30 * 60 * 1000) {
+      return Object.assign({}, hit.data, { locationName: locationName || hit.data.locationName });
+    }
     const vars = [
       'temperature_2m', 'apparent_temperature', 'dew_point_2m', 'relative_humidity_2m',
       'cloud_cover', 'wind_speed_10m', 'wind_direction_10m', 'precipitation',
@@ -2591,9 +2662,7 @@ window.METFS_ENGINE = (function () {
       'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa'
     ].join(',');
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Konum tablosu indirilemedi');
-    const json = await res.json();
+    const json = await fetchJsonWithRetry(url, 'Konum tablosu indirilemedi', 3);
     const h = json.hourly;
     const ukElev = json.elevation || 0;
     const demElev = elevOverrideM != null ? elevOverrideM : (await sampleElevationM(lat, lon) ?? ukElev);
@@ -2680,11 +2749,13 @@ window.METFS_ENGINE = (function () {
         visibilityM: h.visibility[i] ?? 24000, radarDbz: simulateRadarDbz(pMm, pCode, twC, cape)
       });
     }
-    return {
+    const outTbl = {
       locationName: locationName || resolvePlace(lat, lon),
       lat, lon, elevationM: Math.round(demElev),
       initEpochSec: h.time[0], rows
     };
+    locTableCache.set(cacheKey, { ts: Date.now(), data: outTbl });
+    return outTbl;
   }
 
   // ========================================================================
@@ -2747,7 +2818,12 @@ window.METFS_ENGINE = (function () {
     return Math.max(tdK - 0.01, Math.min(tK + 0.01, tw));
   }
 
+  const skewTCache = new Map();
+
   async function fetchSkewTProfile(lat, lon) {
+    const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+    const hit = skewTCache.get(cacheKey);
+    if (hit && (Date.now() - hit.ts) < 30 * 60 * 1000) return hit.data;
     const vars = [
       'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'surface_pressure',
       'wind_speed_10m', 'wind_direction_10m', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
@@ -2757,9 +2833,7 @@ window.METFS_ENGINE = (function () {
       vars.push(`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `wind_speed_${p}hPa`, `wind_direction_${p}hPa`, `geopotential_height_${p}hPa`);
     }
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('Skew-T profili indirilemedi');
-    const json = await res.json();
+    const json = await fetchJsonWithRetry(url, 'Skew-T profili indirilemedi', 3);
     // Trim trailing null hours beyond UKMO 169h deterministic horizon
     const tArr = json.hourly?.temperature_2m || [];
     let validLen = 0;
@@ -2769,6 +2843,7 @@ window.METFS_ENGINE = (function () {
         if (Array.isArray(json.hourly[k])) json.hourly[k] = json.hourly[k].slice(0, validLen);
       }
     }
+    skewTCache.set(cacheKey, { ts: Date.now(), data: json });
     return json;
   }
 
