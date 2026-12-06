@@ -47,6 +47,7 @@
   <!-- 1. Fullscreen Obsidian Dark OpenStreetMap + Weather Canvas Overlay -->
   <div id="map-root"></div>
   <canvas id="weather-canvas"></canvas>
+  <div id="hover-readout" class="hover-readout hidden"></div>
 
   <!-- 2. Top Parameter Selector Bar (MapChrome.kt) -->
   <header id="top-chrome" class="top-chrome hidden">
@@ -86,6 +87,9 @@
     </button>
     <button id="fab-refresh" class="small-fab" aria-label="Yenile" title="Verileri yenile">
       <span class="material-symbols-rounded">refresh</span>
+    </button>
+    <button id="fab-settings" class="small-fab" aria-label="Ayarlar" title="Harita ve görünüm ayarları">
+      <span class="material-symbols-rounded">settings</span>
     </button>
   </aside>
 
@@ -230,6 +234,37 @@
       </div>
       <div id="skewt-hover-bar" style="font-size:12px;color:var(--tbl-text-secondary);text-align:center;">
         Seviye değerlerini görmek için diyagram üzerinde gezinin veya dokunun.
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Dialog -->
+  <div id="settings-dialog" class="dialog-backdrop hidden">
+    <div class="dialog-card">
+      <div class="dialog-head">
+        <span>Harita Ayarları</span>
+        <button id="settings-close-btn" class="tbl-icon-btn" aria-label="Kapat">
+          <span class="material-symbols-rounded">close</span>
+        </button>
+      </div>
+      <div class="dialog-body" style="padding:14px 16px;gap:12px;">
+        <label class="setting-row">
+          <div class="setting-texts">
+            <div class="setting-title">Harita üzerinde değerleri göster</div>
+            <div class="setting-desc">Tüm konumlarda seçili katman değerini (sıcaklık vb.) harita üzerinde gösterir.</div>
+          </div>
+          <input id="opt-show-map-values" class="m3-switch" type="checkbox">
+        </label>
+        <label class="setting-row">
+          <div class="setting-texts">
+            <div class="setting-title">Üzerine gelince değeri göster</div>
+            <div class="setting-desc">Fare ile harita üzerinde gezinirken o noktanın anlık değerini gösterir.</div>
+          </div>
+          <input id="opt-show-hover-value" class="m3-switch" type="checkbox">
+        </label>
+      </div>
+      <div class="dialog-foot" style="justify-content:flex-end;">
+        <button id="settings-done-btn" class="retry-btn" style="margin-top:0;padding:8px 18px;">Tamam</button>
       </div>
     </div>
   </div>

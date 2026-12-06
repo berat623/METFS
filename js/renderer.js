@@ -71,8 +71,7 @@ window.METFS_RENDERER = (function () {
     const ch = Math.max(48, Math.round(spanY * scaleDown));
 
     const demZ = Engine.chooseDemZoom(map.getZoom());
-    const vals = new Float32Array(cw * ch);
-    let mn = Infinity, mx = -Infinity;
+    const scale = buildScale(paramId);
 
     // Precompute lon array (linear in Web Mercator X)
     const lons = new Float64Array(cw);
@@ -91,6 +90,13 @@ window.METFS_RENDERER = (function () {
     const useMarmara = Boolean(fineGrid && map.getZoom() >= 8.5);
     const mDom = fineGrid ? fineGrid.domain : null;
 
+    const c = document.createElement('canvas');
+    c.width = cw;
+    c.height = ch;
+    const ctx = c.getContext('2d');
+    const imgData = ctx.createImageData(cw, ch);
+    const data = imgData.data;
+
     for (let j = 0; j < ch; j++) {
       const lat = lats[j];
       const rowOff = j * cw;
@@ -100,25 +106,8 @@ window.METFS_RENDERER = (function () {
         const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
         const zRaw = Engine.sampleDemSync(lat, lon, demZ);
         const val = Engine.eval30mParam(g, paramId, lat, lon, zRaw, !isNow);
-        vals[rowOff + i] = val;
-        if (!Number.isNaN(val)) {
-          if (val < mn) mn = val;
-          if (val > mx) mx = val;
-        }
+        scale.colorAt(val, data, (rowOff + i) * 4);
       }
-    }
-
-    if (!Number.isFinite(mn)) { mn = 0; mx = 25; }
-    const scale = buildScale(paramId, mn, mx);
-
-    const c = document.createElement('canvas');
-    c.width = cw;
-    c.height = ch;
-    const ctx = c.getContext('2d');
-    const imgData = ctx.createImageData(cw, ch);
-    const data = imgData.data;
-    for (let k = 0; k < vals.length; k++) {
-      scale.colorAt(vals[k], data, k * 4);
     }
     ctx.putImageData(imgData, 0, 0);
 
@@ -129,6 +118,102 @@ window.METFS_RENDERER = (function () {
       paramId,
       demZ
     };
+  }
+
+  function formatParamShort(paramId, val) {
+    if (val == null || Number.isNaN(val)) return null;
+    switch (paramId) {
+      case 'TEMPERATURE':
+      case 'FEELS_LIKE':
+      case 'DEWPOINT':
+      case 'WET_BULB':
+      case 'ROAD_TEMP':
+      case 'WIND_CHILL':
+      case 'WBGT':
+      case 'SST':
+      case 'SAT_IR':
+        return `${val.toFixed(1)}°`;
+      case 'HUMIDITY':
+      case 'CLOUD_COVER':
+      case 'ICING':
+      case 'FIRE_RISK':
+      case 'SAT_VIS':
+        return `%${Math.round(val)}`;
+      case 'WIND_SPEED':
+        return `${Math.round(val)} km/h`;
+      case 'PRECIPITATION':
+      case 'RAIN_1H':
+      case 'RAIN_24H':
+        return val < 0.05 ? null : `${val.toFixed(1)} mm`;
+      case 'SNOW_1H':
+      case 'SNOW_RATE':
+      case 'SNOW_ACCUM':
+      case 'SNOW_DEPTH':
+        return val < 0.1 ? null : `${val.toFixed(1)} cm`;
+      case 'PRECIP_TYPE':
+        return val > 0 ? PrecipTypeCode.labelTr(Math.round(val)) : null;
+      case 'RADAR':
+        return val < 5 ? null : `${Math.round(val)} dBZ`;
+      case 'FOG':
+        return val >= 10000 ? null : (val >= 1000 ? `${(val / 1000).toFixed(1)} km` : `${Math.round(val)} m`);
+      case 'VISIBILITY':
+        return val >= 10 ? null : `${val.toFixed(1)} km`;
+      case 'CLOUD_BASE':
+        return val < 0 ? null : `${Math.round(val)} m`;
+      case 'FREEZING_LEVEL':
+        return `${Math.round(val)} m`;
+      case 'PRESSURE_TEND':
+        return `${val >= 0 ? '+' : ''}${val.toFixed(1)}`;
+      case 'LIGHTNING':
+        return val < 0.01 ? null : `${val.toFixed(2)}`;
+      default:
+        return `${val.toFixed(1)}`;
+    }
+  }
+
+  function drawMapValueLabels(ctx, map, state, w, h) {
+    const Engine = window.METFS_ENGINE;
+    const paramId = state.selectedParameter;
+    const placed = [];
+    const minDistPx = 72;
+
+    ctx.save();
+    ctx.font = '600 11.5px Poppins, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // Draw values on known places inside the current viewport without overlapping
+    for (const p of Engine.PLACES) {
+      const pt = map.latLngToContainerPoint([p[1], p[2]]);
+      if (pt.x < 45 || pt.x > w - 45 || pt.y < 70 || pt.y > h - 105) continue;
+      let tooClose = false;
+      for (const prev of placed) {
+        if (Math.hypot(pt.x - prev.x, pt.y - prev.y) < minDistPx) { tooClose = true; break; }
+      }
+      if (tooClose) continue;
+
+      const { val } = Engine.evalAtPointSync(p[1], p[2], paramId, state);
+      const txt = formatParamShort(paramId, val);
+      if (!txt) continue;
+
+      placed.push({ x: pt.x, y: pt.y });
+      const label = `${p[0]} ${txt}`;
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 12, bh = 20;
+
+      ctx.fillStyle = 'rgba(13, 17, 24, 0.76)';
+      ctx.beginPath();
+      ctx.roundRect(pt.x - bw / 2, pt.y - bh / 2, bw, bh, 6);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(label, pt.x, pt.y + 0.5);
+    }
+    ctx.restore();
   }
 
   // ---- Main Map Overlay Canvas Draw (WeatherMapOverlay.kt 1:1) ----
@@ -178,6 +263,11 @@ window.METFS_RENDERER = (function () {
         ? (zoom >= 9.0 ? state.nowData?.marmaraGrid : state.nowData?.trGrid)
         : state.activeGrid;
       if (windGrid) drawWindArrows(ctx, map, windGrid, w, h);
+    }
+
+    // Optional: Map value labels at places (controlled by Settings)
+    if (state.showMapValues) {
+      drawMapValueLabels(ctx, map, state, w, h);
     }
 
     // Tapped Point Pin (white outer + #0B57D0 inner + translucent ring)
@@ -333,14 +423,6 @@ window.METFS_RENDERER = (function () {
           ${metric('Donma sev.', Number.isFinite(pt.freezingLevelM) ? `${Math.round(pt.freezingLevelM / 50) * 50} m` : '—')}
         </div>
       `;
-      if (pt.nearby && pt.nearby.length) {
-        extraHtml += `
-          <div class="nearby-box">
-            <div class="nearby-title">En yakın istasyonlar</div>
-            ${pt.nearby.map(l => `<div class="nearby-line">${l}</div>`).join('')}
-          </div>
-        `;
-      }
     } else {
       extraHtml += `
         <button id="btn-open-detail" class="detail-btn" ${state.isLoadingTable ? 'disabled' : ''}>
@@ -727,7 +809,7 @@ window.METFS_RENDERER = (function () {
 
   return {
     TABLE_COLUMNS,
-    formatTurkishTime, formatNowClock, compassTr,
+    formatTurkishTime, formatNowClock, compassTr, formatParamShort,
     renderViewport30m,
     drawMapOverlay, renderLegend, renderPointCard,
     renderForecastTable, drawSkewT

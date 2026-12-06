@@ -798,15 +798,6 @@ window.METFS_ENGINE = (function () {
     const v = sampleGrid(g, 'WIND_V', lat, lon) || 0;
     const windDirDeg = ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
 
-    let nearby = [];
-    if (isNow && state.nowData) {
-      nearby = state.nowData.obs.map(o => ({
-        o, km: Math.hypot((lat - o.la) * 111.32, (lon - o.lo) * 84.3)
-      })).sort((a, b) => a.km - b.km).slice(0, 4).map(({ o, km }) =>
-        `${o.s} · ${o.n} (${km.toFixed(1)} km): ${o.t.toFixed(1)}°C${o.rh != null ? ' · %' + o.rh : ''}${o.w != null ? ' · ' + Math.round(o.w) + ' km/h' : ''}`
-      );
-    }
-
     return {
       placeName: resolvePlace(lat, lon, state.nowData?.obs),
       lat, lon, elevationM: elevM,
@@ -828,8 +819,7 @@ window.METFS_ENGINE = (function () {
       icingPct: isNow ? eval30mParam(g, 'ICING', lat, lon, zRaw, false) : NaN,
       rain1h: isNow ? (eval30mParam(g, 'RAIN_1H', lat, lon, zRaw, false) || 0) : 0,
       rain24h: isNow ? (eval30mParam(g, 'RAIN_24H', lat, lon, zRaw, false) || 0) : 0,
-      freezingLevelM: isNow ? eval30mParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, false) : NaN,
-      nearby
+      freezingLevelM: isNow ? eval30mParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, false) : NaN
     };
   }
 
@@ -884,9 +874,22 @@ window.METFS_ENGINE = (function () {
     return await res.json();
   }
 
+  function evalAtPointSync(lat, lon, paramId, state) {
+    const isNow = state.isNow;
+    const g = isNow
+      ? ((lat >= KOCAELI.LAT_MIN && lat <= KOCAELI.LAT_MAX && lon >= KOCAELI.LON_MIN && lon <= KOCAELI.LON_MAX)
+          ? state.nowData?.marmaraGrid : state.nowData?.trGrid)
+      : state.activeGrid;
+    if (!g) return { val: NaN, elevM: null };
+    const zRaw = sampleDemSync(lat, lon, 12);
+    const val = eval30mParam(g, paramId, lat, lon, zRaw, !isNow);
+    const elevM = Number.isNaN(zRaw) ? null : Math.max(0, Math.round(zRaw));
+    return { val, elevM };
+  }
+
   return {
-    KOCAELI, TURKEY, SKEWT_LEVELS,
-    resolvePlace, sampleGrid, eval30mParam,
+    KOCAELI, TURKEY, SKEWT_LEVELS, PLACES,
+    resolvePlace, sampleGrid, eval30mParam, evalAtPointSync,
     chooseDemZoom, prefetchDemForBounds, sampleDemSync,
     loadNowData, loadForecastData, buildForecastHourGrid,
     buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile,

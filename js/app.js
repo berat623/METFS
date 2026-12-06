@@ -17,6 +17,8 @@
     selectedParameter: 'TEMPERATURE',
     activeScale: null,
     showWindArrows: true,
+    showMapValues: localStorage.getItem('metfs_show_map_values') !== '0',
+    showHoverValue: localStorage.getItem('metfs_show_hover_value') !== '0',
     isDarkAppTheme: document.documentElement.classList.contains('dark-theme'),
     opacity: 0.62,
     tappedPoint: null,
@@ -75,6 +77,11 @@
   const fabTheme = document.getElementById('fab-theme');
   const fabThemeIcon = document.getElementById('fab-theme-icon');
   const fabRefresh = document.getElementById('fab-refresh');
+  const fabSettings = document.getElementById('fab-settings');
+  const hoverReadout = document.getElementById('hover-readout');
+  const settingsDialog = document.getElementById('settings-dialog');
+  const optShowMapValues = document.getElementById('opt-show-map-values');
+  const optShowHoverValue = document.getElementById('opt-show-hover-value');
 
   const pointCard = document.getElementById('point-card');
   const nowBottomCard = document.getElementById('now-bottom-card');
@@ -131,6 +138,35 @@
     state.tappedPoint = await Engine.buildPointReadout(lat, lng, state);
     renderPointCardUI();
     scheduleRedraw();
+  });
+
+  map.on('mousemove', e => {
+    if (!state.isReady || !state.showHoverValue) {
+      hoverReadout.classList.add('hidden');
+      return;
+    }
+    const { lat, lng } = e.latlng;
+    const { val, elevM } = Engine.evalAtPointSync(lat, lng, state.selectedParameter, state);
+    const formatted = R.formatParamShort(state.selectedParameter, val);
+    if (!formatted) {
+      hoverReadout.classList.add('hidden');
+      return;
+    }
+    const pLabel = PARAMS[state.selectedParameter]?.label || '';
+    const place = Engine.resolvePlace(lat, lng, state.nowData?.obs);
+    hoverReadout.innerHTML = `
+      <div>${place} • ${formatted}</div>
+      <div class="hover-readout-sub">${pLabel}${elevM != null ? ' • ' + elevM + ' m' : ''}</div>
+    `;
+    const cx = Math.min(window.innerWidth - 150, Math.max(12, e.containerPoint.x));
+    const cy = Math.max(52, e.containerPoint.y);
+    hoverReadout.style.left = `${cx}px`;
+    hoverReadout.style.top = `${cy}px`;
+    hoverReadout.classList.remove('hidden');
+  });
+
+  map.on('mouseout', () => {
+    hoverReadout.classList.add('hidden');
   });
 
   // ---- UI Sync Helpers ----
@@ -566,6 +602,23 @@
   };
   fabTheme.onclick = toggleTheme;
   fabRefresh.onclick = () => state.isNow ? loadNow(false) : loadForecast(true);
+  fabSettings.onclick = () => {
+    optShowMapValues.checked = state.showMapValues;
+    optShowHoverValue.checked = state.showHoverValue;
+    settingsDialog.classList.remove('hidden');
+  };
+  document.getElementById('settings-close-btn').onclick = () => settingsDialog.classList.add('hidden');
+  document.getElementById('settings-done-btn').onclick = () => settingsDialog.classList.add('hidden');
+  optShowMapValues.onchange = () => {
+    state.showMapValues = optShowMapValues.checked;
+    localStorage.setItem('metfs_show_map_values', state.showMapValues ? '1' : '0');
+    scheduleRedraw();
+  };
+  optShowHoverValue.onchange = () => {
+    state.showHoverValue = optShowHoverValue.checked;
+    localStorage.setItem('metfs_show_hover_value', state.showHoverValue ? '1' : '0');
+    if (!state.showHoverValue) hoverReadout.classList.add('hidden');
+  };
   loadingRetry.onclick = () => state.isNow ? loadNow(true) : loadForecast(true);
 
   nowOpacitySlider.oninput = e => setOpacity(e.target.value / 100);

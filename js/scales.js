@@ -160,14 +160,12 @@ window.METFS_SCALES = (function () {
     return spec;
   }
 
-  function buildTemperatureScale(paramId, dataMin, dataMax) {
-    const lo = Math.floor(((Number.isFinite(dataMin) ? dataMin : -4) - 1) / 2) * 2;
-    const rawHi = Math.ceil(((Number.isFinite(dataMax) ? dataMax : 24) + 1) / 2) * 2;
-    const rawSpan = Math.max(12, rawHi - lo);
-    const tickStep = rawSpan <= 12 ? 3 : rawSpan <= 16 ? 4 : rawSpan <= 20 ? 5 : rawSpan <= 24 ? 6 : rawSpan <= 32 ? 8 : 10;
-    const hi = lo + tickStep * 4;
-    const ticks = [lo, lo + tickStep, lo + tickStep * 2, lo + tickStep * 3, hi];
-    const stops = paramId === 'DEWPOINT' ? [
+  function buildTemperatureScale(paramId) {
+    const isDew = paramId === 'DEWPOINT';
+    const lo = isDew ? -16 : -10;
+    const hi = isDew ? 24 : 38;
+    const ticks = isDew ? [-16, -6, 4, 14, 24] : [-10, 2, 14, 26, 38];
+    const stops = isDew ? [
       rgba(92, 64, 153, 235), rgba(69, 117, 180, 235), rgba(79, 179, 191, 235),
       rgba(102, 194, 130, 235), rgba(214, 214, 92, 235), rgba(244, 143, 66, 235), rgba(215, 48, 39, 235)
     ] : [
@@ -178,13 +176,13 @@ window.METFS_SCALES = (function () {
     return makeSpec({ parameter: paramId, minVal: lo, maxVal: hi, unit: '°C', ticks, gradientColors: stops, lut: buildLut(stops) });
   }
 
-  function build(paramId, dataMin = 0, dataMax = 30) {
+  function build(paramId) {
     switch (paramId) {
       case 'TEMPERATURE':
       case 'FEELS_LIKE':
       case 'DEWPOINT':
       case 'WET_BULB':
-        return buildTemperatureScale(paramId, dataMin, dataMax);
+        return buildTemperatureScale(paramId);
       case 'HUMIDITY': {
         const st = [rgba(217, 149, 75, 225), rgba(238, 206, 128, 225), rgba(194, 230, 153, 225), rgba(102, 194, 164, 225), rgba(44, 143, 196, 225), rgba(13, 71, 161, 235)];
         return makeSpec({ parameter: paramId, minVal: 0, maxVal: 100, unit: '%', ticks: [0, 25, 50, 75, 100], gradientColors: st, lut: buildLut(st) });
@@ -194,14 +192,14 @@ window.METFS_SCALES = (function () {
         return makeSpec({ parameter: paramId, minVal: 0, maxVal: 100, unit: '%', ticks: [0, 25, 50, 75, 100], gradientColors: st, lut: buildLut(st) });
       }
       case 'WIND_SPEED': {
-        const hi = dataMax <= 35 ? 40 : dataMax <= 55 ? 60 : dataMax <= 75 ? 80 : 100;
+        const hi = 80;
         const st = [rgba(214, 236, 252, 175), rgba(100, 181, 246, 210), rgba(38, 166, 154, 225), rgba(255, 193, 7, 235), rgba(245, 124, 0, 240), rgba(211, 47, 47, 245), rgba(142, 36, 170, 250)];
-        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'km/h', ticks: generateTicks(0, hi, 5), gradientColors: st, lut: buildLut(st) });
+        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'km/h', ticks: [0, 20, 40, 60, 80], gradientColors: st, lut: buildLut(st) });
       }
       case 'PRECIPITATION': {
-        const hi = dataMax <= 4 ? 5 : dataMax <= 10 ? 12 : dataMax <= 20 ? 20 : 32;
+        const hi = 20;
         const st = [rgba(144, 202, 249, 150), rgba(66, 165, 245, 205), rgba(25, 118, 210, 225), rgba(48, 63, 159, 235), rgba(123, 31, 162, 245), rgba(194, 24, 91, 250)];
-        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'mm/s', ticks: generateTicks(0, hi, 5), gradientColors: st, lut: buildLut(st) });
+        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'mm/s', ticks: [0, 5, 10, 15, 20], gradientColors: st, lut: buildLut(st) });
       }
       case 'PRECIP_TYPE': {
         const catMap = [
@@ -228,14 +226,14 @@ window.METFS_SCALES = (function () {
         return makeSpec({ parameter: paramId, minVal: 0, maxVal: 8, unit: 'Yağış Tipi', ticks: [], gradientColors: [catMap[1], catMap[8]], lut: null, catMap, categories });
       }
       case 'SNOW_1H': {
-        const hi = dataMax <= 2.5 ? 4 : dataMax <= 6 ? 8 : dataMax <= 12 ? 12 : 20;
+        const hi = 12;
         const st = [rgba(214, 234, 255, 165), rgba(144, 202, 249, 215), rgba(121, 134, 203, 232), rgba(126, 87, 194, 242), rgba(171, 71, 188, 248)];
-        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'cm/s', ticks: generateTicks(0, hi, 5), gradientColors: st, lut: buildLut(st) });
+        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'cm/s', ticks: [0, 3, 6, 9, 12], gradientColors: st, lut: buildLut(st) });
       }
       case 'SNOW_ACCUM': {
-        const hi = dataMax <= 6 ? 8 : dataMax <= 14 ? 16 : dataMax <= 28 ? 32 : dataMax <= 55 ? 60 : 100;
+        const hi = 60;
         const st = [rgba(56, 189, 248, 205), rgba(37, 99, 235, 222), rgba(67, 56, 202, 232), rgba(124, 58, 237, 240), rgba(192, 38, 211, 246), rgba(225, 29, 72, 252)];
-        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'cm', ticks: generateTicks(0, hi, 5), gradientColors: st, lut: buildLut(st) });
+        return makeSpec({ parameter: paramId, minVal: 0, maxVal: hi, unit: 'cm', ticks: [0, 15, 30, 45, 60], gradientColors: st, lut: buildLut(st) });
       }
       case 'LIGHTNING': {
         const st = [rgba(255, 241, 118, 200), rgba(255, 193, 7, 225), rgba(255, 112, 0, 238), rgba(229, 28, 35, 246), rgba(186, 0, 140, 250), rgba(255, 235, 255, 252)];
