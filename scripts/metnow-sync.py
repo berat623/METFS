@@ -71,13 +71,20 @@ def load_mgm_meta():
             lat = valid_num(item.get("enlem") or item.get("lat"), 34.0, 44.0, decimals=5)
             lon = valid_num(item.get("boylam") or item.get("lon"), 24.0, 46.0, decimals=5)
             if sid is not None and lat is not None and lon is not None:
-                meta[int(sid)] = {
+                m_rec = {
                     "name": (item.get("istAd") or item.get("ilce") or item.get("ad") or str(sid)).strip(),
                     "il": (item.get("il") or "").strip(),
                     "lat": lat,
                     "lon": lon,
                     "elev": int(round(valid_num(item.get("yukseklik") or item.get("rakim"), -50, 4500) or 0)),
                 }
+                if item.get("tpi") is not None:
+                    m_rec["tpi"] = round(float(item["tpi"]), 1)
+                if item.get("dsea") is not None:
+                    m_rec["dsea"] = round(float(item["dsea"]), 2)
+                if item.get("slp") is not None:
+                    m_rec["slp"] = round(float(item["slp"]), 1)
+                meta[int(sid)] = m_rec
     except Exception as e:
         print(f"MGM meta okuma uyarisi: {e}")
     return meta
@@ -178,6 +185,12 @@ def collect_mgm(meta):
                     rec["vis"] = round(vis)
                 if hadise and hadise != "-9999":
                     rec["wx"] = str(hadise)
+                if "tpi" in m:
+                    rec["tpi"] = m["tpi"]
+                if "dsea" in m:
+                    rec["dsea"] = m["dsea"]
+                if "slp" in m:
+                    rec["slp"] = m["slp"]
                 obs.append(rec)
     return obs
 
@@ -292,10 +305,11 @@ def _calc_td(t, rh):
 
 def update_kalman_station_bias(all_obs, now_sec):
     """
-    Arka planda çalışan istasyon bazlı Kalman / MOS mikro-konum sapma öğrenici.
-    Her 5 dakikalık senkronizasyonda her istasyonun 7 en yakın komşusuna göre
-    kalıcı sensör/mikro-konum sapmasını (gündüz/gece T, Td depresyonu, basınç, rüzgar)
-    üstel hareketli ortalama (EMA) ile öğrenip data/station_bias.json dosyasında saklar.
+    4-Rejimli (Gündüz/Gece × Sakin-Açık / Rüzgarlı-Bulutlu) İstasyon Bazlı Kalman / MOS Öğrenici.
+    - dc: Gündüz Sakin/Açık (güneşli asfalt/yamaç sapması)
+    - dw: Gündüz Rüzgarlı/Bulutlu (iyi karışımlı sınır tabaka)
+    - nc: Gece Sakin/Açık (ışınımsal vadi soğuk havuzu sapması)
+    - nw: Gece Rüzgarlı/Bulutlu (mekanik karışımlı gece tabakası)
     """
     bias_db = {}
     if os.path.exists(BIAS_JSON):
@@ -307,17 +321,14 @@ def update_kalman_station_bias(all_obs, now_sec):
         except Exception:
             bias_db = {}
 
-    # TSİ (UTC+3) gündüz (06..18) vs gece (18..06) ayrımı
+    # TSİ (UTC+3) gündüz (06..18) vs gece (18..06)
     tsi_hour = ((now_sec // 3600) + 3) % 24
     is_day = 6 <= tsi_hour < 18
-    k_t = "btd" if is_day else "btn"
-    k_d = "bdd" if is_day else "bdn"
 
     # Canlı ortalama deniz seviyesi sütun sıcaklığı (tek tip aktuelBasinc indirgemesi için)
     t_sl_vals = [o["t"] + 0.0068 * o["el"] for o in all_obs if o.get("t") is not None and o.get("el") is not None]
     t0_col = max(270.0, min(308.0, (sum(t_sl_vals) / len(t_sl_vals) if t_sl_vals else 12.0) + 273.15))
 
-    # Uzamsal ızgara kovaları (hızlı 7-NN komşu araması için, < 0.05 sn)
     cell = 0.45
     buckets = {}
     pre = []
@@ -343,14 +354,28 @@ def update_kalman_station_bias(all_obs, now_sec):
                 pcol = c
         elif o.get("p") is not None and 955 <= o["p"] <= 1055:
             pcol = o["p"]
-        wlog = math.log1p(max(0.0, o["w"])) if o.get("w") is not None else None
+        w_val = o.get("w")
+        wlog = math.log1p(max(0.0, w_val)) if w_val is not None else None
+
+        # Atmosferik rejim sınıflandırması: sakin-açık (c) vs rüzgarlı/bulutlu/yağışlı (w)
+        wx = str(o.get("wx") or "").upper()
+        cld = o.get("cld")
+        has_rain = (o.get("p10") or 0) > 0 or (o.get("p1") or 0) > 0.2
+        is_cloudy_wx = any(tk in wx for tk in ("CB", "Y", "KY", "SY", "RA", "SN", "TS", "DZ", "SH"))
+        is_windy = (w_val is not None and w_val >= 11.5)
+        is_overcast = (cld is not None and cld >= 62) or is_cloudy_wx or has_rain
+        reg = ("dw" if (is_windy or is_overcast) else "dc") if is_day else ("nw" if (is_windy or is_overcast) else "nc")
+
         key = f"{o.get('s','')}:{o.get('n','')}"
-        item = {"o": o, "k": key, "la": o["la"], "lo": o["lo"], "el": el, "t": t, "dep": dep, "pcol": pcol, "wlog": wlog}
+        item = {
+            "o": o, "k": key, "reg": reg, "la": o["la"], "lo": o["lo"], "el": el,
+            "t": t, "dep": dep, "pcol": pcol, "wlog": wlog
+        }
         pre.append(item)
         bk = (int(math.floor(o["lo"] / cell)), int(math.floor(o["la"] / cell)))
         buckets.setdefault(bk, []).append(item)
 
-    alpha = 0.015  # ~5.5 saatlik yarı ömür (her 5 dk adımda yumuşak öğrenme)
+    alpha = 0.018
     updated_count = 0
 
     for a in pre:
@@ -373,16 +398,20 @@ def update_kalman_station_bias(all_obs, now_sec):
 
         st = bias_db.get(a["k"])
         if not isinstance(st, dict):
-            st = {"btd": 0.0, "btn": 0.0, "bdd": 0.0, "bdn": 0.0, "bp": 0.0, "bw": 0.0, "n": 0}
+            st = {"bp": 0.0, "bw": 0.0, "n": 0}
+        reg = a["reg"]
+        k_t = f"bt_{reg}"
+        k_d = f"bd_{reg}"
+        k_n = f"n_{reg}"
 
-        # 1. Sıcaklık yenilik artığı (7-NN yerel medyan)
+        # 1. Rejim-koşullu sıcaklık artığı (7-NN yerel medyan)
         tv = [b["t"] + 0.0068 * (b["el"] - a["el"]) for _, b in nb[:9]]
         if len(tv) >= 3:
             tv.sort()
             rt = max(-4.0, min(4.0, a["t"] - tv[len(tv) // 2]))
             st[k_t] = round(max(-3.0, min(3.0, (1.0 - alpha) * st.get(k_t, 0.0) + alpha * rt)), 3)
 
-        # 2. Çiğ noktası depresyonu artığı
+        # 2. Rejim-koşullu çiğ noktası depresyonu artığı
         if a["dep"] is not None:
             dv = [b["dep"] + 0.0020 * (b["el"] - a["el"]) for _, b in nb[:11] if b["dep"] is not None][:7]
             if len(dv) >= 3:
@@ -390,7 +419,7 @@ def update_kalman_station_bias(all_obs, now_sec):
                 rd = max(-5.0, min(5.0, a["dep"] - dv[len(dv) // 2]))
                 st[k_d] = round(max(-4.0, min(4.0, (1.0 - alpha) * st.get(k_d, 0.0) + alpha * rd)), 3)
 
-        # 3. Basınç kalibrasyon artığı
+        # 3. Basınç kalibrasyon artığı (rejimden bağımsız kalıcı barometre ofseti)
         if a["pcol"] is not None:
             pv = [b["pcol"] for _, b in nb[:14] if b["pcol"] is not None][:7]
             if len(pv) >= 3:
@@ -407,20 +436,24 @@ def update_kalman_station_bias(all_obs, now_sec):
                 st["bw"] = round(max(-0.85, min(0.85, (1.0 - alpha) * st.get("bw", 0.0) + alpha * rw)), 3)
 
         st["n"] = min(5000, int(st.get("n", 0)) + 1)
+        st[k_n] = min(5000, int(st.get(k_n, 0)) + 1)
         bias_db[a["k"]] = st
         updated_count += 1
 
-        # Yeterli örnek biriktiğinde (n >= 6) güven ağırlıklı sapmayı istasyona göm (soğuk başlangıç korumalı)
-        if st["n"] >= 6:
-            conf = min(1.0, st["n"] / 48.0) * 0.75
-            bt = round(st.get(k_t, 0.0) * conf, 2)
-            bd = round(st.get(k_d, 0.0) * conf, 2)
-            bp = round(st.get("bp", 0.0) * conf, 2)
-            bw = round(st.get("bw", 0.0) * conf, 2)
+        # Rejim güven ağırlıklı düzeltme (en az 6 örnek birikmeden devreye girmez)
+        n_reg = st[k_n]
+        if n_reg >= 6:
+            conf_reg = min(1.0, n_reg / 36.0) * 0.75
+            bt = round(st.get(k_t, 0.0) * conf_reg, 2)
+            bd = round(st.get(k_d, 0.0) * conf_reg, 2)
             if abs(bt) >= 0.05:
                 a["o"]["bt"] = bt
             if abs(bd) >= 0.05:
                 a["o"]["bd"] = bd
+        if st["n"] >= 6:
+            conf_all = min(1.0, st["n"] / 48.0) * 0.75
+            bp = round(st.get("bp", 0.0) * conf_all, 2)
+            bw = round(st.get("bw", 0.0) * conf_all, 2)
             if abs(bp) >= 0.05:
                 a["o"]["bp"] = bp
             if abs(bw) >= 0.03:
@@ -428,7 +461,7 @@ def update_kalman_station_bias(all_obs, now_sec):
 
     try:
         with open(BIAS_JSON, "w", encoding="utf-8") as f:
-            json.dump({"updatedEpochSec": now_sec, "stations": bias_db}, f, ensure_ascii=False, separators=(",", ":"))
+            json.dump({"updatedEpochSec": now_sec, "regimes": ["dc", "dw", "nc", "nw"], "stations": bias_db}, f, ensure_ascii=False, separators=(",", ":"))
     except Exception as e:
         print(f"Kalman bias kayit uyarisi: {e}")
     return updated_count

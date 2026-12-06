@@ -1658,6 +1658,194 @@ input[type="checkbox"].m3-switch:checked::after {
     left: 8px;
     padding: 6px;
   }
+}
+
+/* ==========================================================================
+   METFS 1 CM 20-MEMBER ENSEMBLE METEOGRAM UI
+   ========================================================================== */
+.point-actions {
+  gap: 6px;
+}
+.point-actions .detail-btn {
+  padding: 9px 8px;
+  font-size: 12.5px;
+  gap: 5px;
+}
+.detail-btn.ensemble-btn {
+  background: linear-gradient(135deg, #0D9488, #059669);
+  color: #FFFFFF;
+}
+.detail-btn.ensemble-btn:hover {
+  filter: brightness(1.08);
+}
+
+.ens-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1260px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.ens-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.ens-kpi {
+  background: var(--tbl-card);
+  border: 1px solid var(--tbl-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ens-kpi-lbl {
+  font-size: 11px;
+  color: var(--tbl-text-muted);
+  font-weight: 500;
+}
+.ens-kpi-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--tbl-text-primary);
+}
+.ens-kpi-sub {
+  font-size: 11px;
+  color: var(--tbl-text-muted);
+}
+
+.ens-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ens-mode-tabs {
+  display: inline-flex;
+  background: var(--tbl-card);
+  border: 1px solid var(--tbl-border);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 3px;
+}
+.ens-tab {
+  border: none;
+  background: transparent;
+  color: var(--tbl-text-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.ens-tab.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.ens-legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tbl-text-muted);
+}
+.ens-legend-inline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ens-legend-inline i {
+  display: inline-block;
+  width: 14px;
+  border-radius: 2px;
+}
+
+.ens-canvas-card {
+  background: var(--tbl-card);
+  border: 1px solid var(--tbl-border);
+  border-radius: 16px;
+  padding: 10px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ens-hover-bar {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tbl-text-primary);
+  background: var(--surface-variant);
+  border-radius: 10px;
+  padding: 7px 11px;
+  line-height: 1.4;
+}
+#ens-canvas {
+  width: 100%;
+  height: 490px;
+  display: block;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.ens-member-section {
+  background: var(--tbl-card);
+  border: 1px solid var(--tbl-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ens-member-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tbl-text-muted);
+}
+.ens-member-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ens-mchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--tbl-border);
+  background: transparent;
+  color: var(--tbl-text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ens-mchip.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
+.ens-mchip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .ens-body { padding: 8px 10px 24px; gap: 9px; }
+  #ens-canvas { height: 420px; }
+  .ens-hover-bar { font-size: 11px; padding: 6px 9px; }
+  .point-actions .detail-btn { font-size: 11.5px; padding: 8px 6px; }
+  .point-actions .detail-btn .material-symbols-rounded { font-size: 16px; }
+}
   .legend-grad-row {
     height: 114px;
   }

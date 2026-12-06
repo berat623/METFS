@@ -523,9 +523,13 @@ window.METFS_RENDERER = (function () {
           <span class="material-symbols-rounded">table_chart</span>
           <span>${state.isLoadingTable ? 'Yükleniyor...' : '7g Tahmin'}</span>
         </button>
+        <button id="btn-open-ensemble" class="detail-btn ensemble-btn">
+          <span class="material-symbols-rounded">multiline_chart</span>
+          <span>Ensemble</span>
+        </button>
         <button id="btn-open-skewt" class="detail-btn skewt-btn">
           <span class="material-symbols-rounded">show_chart</span>
-          <span>Skew-T Sonda</span>
+          <span>Skew-T</span>
         </button>
       </div>
     `;
@@ -556,6 +560,8 @@ window.METFS_RENDERER = (function () {
     el.querySelector('#btn-dismiss-point').onclick = handlers.onDismiss;
     const detBtn = el.querySelector('#btn-open-detail');
     if (detBtn) detBtn.onclick = handlers.onOpenDetail;
+    const ensBtn = el.querySelector('#btn-open-ensemble');
+    if (ensBtn && handlers.onOpenEnsemble) ensBtn.onclick = handlers.onOpenEnsemble;
     const skBtn = el.querySelector('#btn-open-skewt');
     if (skBtn && handlers.onOpenSkewT) skBtn.onclick = handlers.onOpenSkewT;
   }
@@ -861,6 +867,7 @@ window.METFS_RENDERER = (function () {
       <button class="tbl-chip ${opts.stepHours === 1 ? 'selected' : ''}" data-act="step1">Saatlik (1s)</button>
       <button class="tbl-chip ${opts.stepHours === 3 ? 'selected' : ''}" data-act="step3">3 Saatlik</button>
       <button class="tbl-chip" data-act="cols"><span class="material-symbols-rounded">view_column</span>Sütunlar</button>
+      <button class="tbl-chip" data-act="ensemble"><span class="material-symbols-rounded">multiline_chart</span>Ensemble</button>
       <button class="tbl-chip" data-act="skewt"><span class="material-symbols-rounded">show_chart</span>Skew-T</button>
       <button class="tbl-chip" data-act="print"><span class="material-symbols-rounded">print</span>Yazdır / PDF</button>
       <span style="width:1px;height:20px;background:var(--tbl-border);flex-shrink:0;"></span>
@@ -1513,11 +1520,345 @@ window.METFS_RENDERER = (function () {
     }
   }
 
+  // ---- Interactive 20-Member METFS 1 CM Ensemble Plume Chart Renderer (GEFS / ECMWF ENS Style) ----
+  function drawEnsemblePlume(canvas, ens, opts) {
+    if (!canvas || !ens || !ens.hours) return null;
+    const isDark = Boolean(opts?.isDark);
+    const pMode = opts?.precipMode || 'hourly'; // 'hourly' | 'cum'
+    const selectedMember = opts?.selectedMember || 'ALL'; // 'ALL' | 'CTRL' | 'MEAN' | 'P01'..'P20'
+    const hoverIdx = opts?.hoverIdx ?? -1;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = canvas.getBoundingClientRect();
+    const W = Math.max(300, Math.round(rect.width || 800));
+    const H = Math.max(360, Math.round(rect.height || 480));
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const bg = isDark ? '#0E1520' : '#FFFFFF';
+    const gridCol = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(15,23,42,0.10)';
+    const dayCol = isDark ? 'rgba(148,163,184,0.34)' : 'rgba(15,23,42,0.22)';
+    const txtCol = isDark ? '#CBD5E1' : '#334155';
+    const titleCol = isDark ? '#F1F5F9' : '#0F172A';
+    const ctrlCol = isDark ? '#FBBF24' : '#D97706';
+    const meanCol = '#EF4444';
+
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const padL = W < 520 ? 38 : 48;
+    const padR = W < 520 ? 34 : 44;
+    const padT = 26;
+    const gap = 32;
+    const padB = 26;
+    const plotW = W - padL - padR;
+    const availH = H - padT - gap - padB;
+    const topH = Math.round(availH * 0.56);
+    const botY = padT + topH + gap;
+    const botH = availH - topH;
+    const N = ens.hours;
+    const xOf = i => padL + (i / Math.max(1, N - 1)) * plotW;
+
+    // 1. Vertical 00:00 TSİ Day Dividers & Date Labels
+    ctx.font = '600 10.5px Poppins, sans-serif';
+    ctx.textAlign = 'center';
+    for (let i = 0; i < N; i++) {
+      const d = toTrDate(ens.times[i]);
+      if (d.getUTCHours() === 0 || i === 0) {
+        const x = xOf(i);
+        ctx.strokeStyle = d.getUTCHours() === 0 ? dayCol : gridCol;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x, padT); ctx.lineTo(x, padT + topH);
+        ctx.moveTo(x, botY); ctx.lineTo(x, botY + botH);
+        ctx.stroke();
+        if (i === 0 || (x - padL > 26 && padL + plotW - x > 26)) {
+          ctx.fillStyle = txtCol;
+          const lbl = `${d.getUTCDate()} ${MONTHS_SHORT_TR[d.getUTCMonth()]}`;
+          ctx.fillText(lbl, x + (i === 0 ? 18 : 0), padT + topH + 15);
+        }
+      }
+    }
+
+    // =====================================================
+    // TOP PANEL: 2 m TEMPERATURE ENSEMBLE (°C)
+    // =====================================================
+    let tLo = Infinity, tHi = -Infinity;
+    for (let i = 0; i < N; i++) {
+      if (ens.stats.tMin[i] < tLo) tLo = ens.stats.tMin[i];
+      if (ens.stats.tMax[i] > tHi) tHi = ens.stats.tMax[i];
+    }
+    const tPad = Math.max(2, (tHi - tLo) * 0.12);
+    tLo = Math.floor((tLo - tPad) / 2) * 2;
+    tHi = Math.ceil((tHi + tPad) / 2) * 2;
+    if (tHi - tLo < 8) { tLo -= 4; tHi += 4; }
+    const yT = v => padT + (1 - (v - tLo) / (tHi - tLo)) * topH;
+
+    // Horizontal T grid & 0°C freezing line
+    const tStep = (tHi - tLo) <= 16 ? 2 : (tHi - tLo) <= 32 ? 4 : 6;
+    ctx.font = '500 10px Poppins, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let v = Math.ceil(tLo / tStep) * tStep; v <= tHi; v += tStep) {
+      const y = yT(v);
+      ctx.strokeStyle = v === 0 ? (isDark ? 'rgba(56,189,248,0.65)' : 'rgba(2,132,199,0.55)') : gridCol;
+      ctx.lineWidth = v === 0 ? 1.4 : 1;
+      if (v === 0) ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = v === 0 ? '#38BDF8' : txtCol;
+      ctx.fillText(`${v}°`, padL - 6, y);
+    }
+
+    // Panel title
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.font = '700 11.5px Poppins, sans-serif';
+    ctx.fillStyle = titleCol;
+    ctx.fillText('2 m Sıcaklık Ensemble (°C) — P01..P20 + Kontrol + Ort.', padL, 7);
+
+    // P10-P90 & P25-P75 shaded probability bands
+    function drawBand(hiArr, loArr, fill) {
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const x = xOf(i), y = yT(hiArr[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      for (let i = N - 1; i >= 0; i--) ctx.lineTo(xOf(i), yT(loArr[i]));
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    drawBand(ens.stats.tP90, ens.stats.tP10, isDark ? 'rgba(56,189,248,0.12)' : 'rgba(14,165,233,0.11)');
+    drawBand(ens.stats.tP75, ens.stats.tP25, isDark ? 'rgba(56,189,248,0.18)' : 'rgba(14,165,233,0.16)');
+
+    // 20 Member Spaghetti Lines (P01..P20)
+    const isSingleMember = selectedMember.startsWith('P');
+    for (let m = 0; m < ens.members.length; m++) {
+      const mem = ens.members[m];
+      const isFocus = selectedMember === mem.id;
+      if (isFocus) continue; // draw focused member last on top!
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const x = xOf(i), y = yT(mem.tempC[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = mem.color;
+      ctx.globalAlpha = (isSingleMember || selectedMember === 'CTRL' || selectedMember === 'MEAN') ? 0.16 : 0.56;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Control Line
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const x = xOf(i), y = yT(ens.control.tempC[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = ctrlCol;
+    ctx.globalAlpha = isSingleMember ? 0.35 : 0.95;
+    ctx.lineWidth = selectedMember === 'CTRL' ? 2.8 : 2.0;
+    ctx.setLineDash([6, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Ensemble Mean Line
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const x = xOf(i), y = yT(ens.stats.tMean[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = meanCol;
+    ctx.globalAlpha = isSingleMember ? 0.40 : 1.0;
+    ctx.lineWidth = selectedMember === 'MEAN' ? 3.2 : 2.5;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Highlighted Member on top
+    if (isSingleMember) {
+      const mem = ens.members.find(m => m.id === selectedMember);
+      if (mem) {
+        ctx.beginPath();
+        for (let i = 0; i < N; i++) {
+          const x = xOf(i), y = yT(mem.tempC[i]);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = mem.color;
+        ctx.lineWidth = 3.0;
+        ctx.stroke();
+      }
+    }
+
+    // =====================================================
+    // BOTTOM PANEL: PRECIPITATION ENSEMBLE & PoP / SNOW PROB
+    // =====================================================
+    const isCum = pMode === 'cum';
+    let pHi = 2;
+    for (let i = 0; i < N; i++) {
+      const v = isCum ? ens.stats.pCumMax[i] : ens.stats.pMax[i];
+      if (v > pHi) pHi = v;
+    }
+    pHi = isCum
+      ? Math.max(5, Math.ceil(pHi / 5) * 5)
+      : Math.max(2, Math.ceil(pHi * 1.15));
+    const yP = v => botY + (1 - Math.max(0, v) / pHi) * botH;
+
+    // Gridlines for precipitation (left axis) & Probability % (right axis)
+    ctx.font = '500 10px Poppins, sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let k = 0; k <= 4; k++) {
+      const frac = k / 4;
+      const y = botY + (1 - frac) * botH;
+      ctx.strokeStyle = gridCol;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      ctx.textAlign = 'right';
+      ctx.fillStyle = txtCol;
+      const val = pHi * frac;
+      ctx.fillText(val >= 10 ? `${Math.round(val)}` : val.toFixed(1), padL - 6, y);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = isDark ? '#60A5FA' : '#2563EB';
+      ctx.fillText(`%${Math.round(frac * 100)}`, padL + plotW + 5, y);
+    }
+
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.font = '700 11.5px Poppins, sans-serif';
+    ctx.fillStyle = titleCol;
+    ctx.fillText(
+      isCum ? 'Toplam Yağış Ensemble (mm) • Sağ Eksen: Yağış / Kar Olasılığı (%)'
+            : 'Saatlik Yağış Ensemble (mm/s) • Sağ Eksen: Yağış / Kar Olasılığı (%)',
+      padL, botY - 16
+    );
+
+    // Subtle background PoP% and SnowProb% bars (right 0..100% scale)
+    const barW = Math.max(1.5, plotW / N);
+    for (let i = 0; i < N; i++) {
+      const pop = ens.stats.popPct[i];
+      const snp = ens.stats.snowProbPct[i];
+      const x = xOf(i) - barW * 0.5;
+      if (pop > 2) {
+        const bh = (pop / 100) * botH;
+        ctx.fillStyle = isDark ? 'rgba(59,130,246,0.16)' : 'rgba(59,130,246,0.13)';
+        ctx.fillRect(x, botY + botH - bh, barW, bh);
+      }
+      if (snp > 2) {
+        const sh = (snp / 100) * botH;
+        ctx.fillStyle = isDark ? 'rgba(165,243,252,0.28)' : 'rgba(6,182,212,0.24)';
+        ctx.fillRect(x, botY + botH - sh, barW, sh);
+      }
+    }
+
+    // 20 Member Precipitation Spaghetti Curves
+    for (let m = 0; m < ens.members.length; m++) {
+      const mem = ens.members[m];
+      if (selectedMember === mem.id) continue;
+      const arr = isCum ? mem.precipCumMm : mem.precipMm;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const x = xOf(i), y = yP(arr[i]);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = mem.color;
+      ctx.globalAlpha = (isSingleMember || selectedMember === 'CTRL' || selectedMember === 'MEAN') ? 0.14 : 0.48;
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Control precip
+    const ctrlPArr = isCum ? ens.control.precipCumMm : ens.control.precipMm;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const x = xOf(i), y = yP(ctrlPArr[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = ctrlCol;
+    ctx.globalAlpha = isSingleMember ? 0.35 : 0.95;
+    ctx.lineWidth = selectedMember === 'CTRL' ? 2.6 : 1.8;
+    ctx.setLineDash([5, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Mean precip
+    const meanPArr = isCum ? ens.stats.pCumMean : ens.stats.pMean;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const x = xOf(i), y = yP(meanPArr[i]);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = meanCol;
+    ctx.globalAlpha = isSingleMember ? 0.40 : 1.0;
+    ctx.lineWidth = selectedMember === 'MEAN' ? 3.0 : 2.4;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Highlighted Member Precip
+    if (isSingleMember) {
+      const mem = ens.members.find(m => m.id === selectedMember);
+      if (mem) {
+        const arr = isCum ? mem.precipCumMm : mem.precipMm;
+        ctx.beginPath();
+        for (let i = 0; i < N; i++) {
+          const x = xOf(i), y = yP(arr[i]);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = mem.color;
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+      }
+    }
+
+    // Plot frames
+    ctx.strokeStyle = dayCol;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padL, padT, plotW, topH);
+    ctx.strokeRect(padL, botY, plotW, botH);
+
+    // Interactive Vertical Crosshair on hover/touch
+    if (hoverIdx >= 0 && hoverIdx < N) {
+      const x = xOf(hoverIdx);
+      ctx.save();
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.75)' : 'rgba(15,23,42,0.65)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x, padT); ctx.lineTo(x, padT + topH);
+      ctx.moveTo(x, botY); ctx.lineTo(x, botY + botH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Mean & highlighted dots
+      const dot = (yy, col, r = 4) => {
+        ctx.beginPath(); ctx.arc(x, yy, r, 0, Math.PI * 2);
+        ctx.fillStyle = col; ctx.fill();
+        ctx.strokeStyle = bg; ctx.lineWidth = 1.5; ctx.stroke();
+      };
+      dot(yT(ens.stats.tMean[hoverIdx]), meanCol, 4.5);
+      dot(yT(ens.control.tempC[hoverIdx]), ctrlCol, 3.8);
+      dot(yP(meanPArr[hoverIdx]), meanCol, 4.2);
+      if (isSingleMember) {
+        const mem = ens.members.find(m => m.id === selectedMember);
+        if (mem) {
+          dot(yT(mem.tempC[hoverIdx]), mem.color, 5);
+          dot(yP((isCum ? mem.precipCumMm : mem.precipMm)[hoverIdx]), mem.color, 4.5);
+        }
+      }
+      ctx.restore();
+    }
+
+    return { padL, plotW, N };
+  }
+
   return {
     TABLE_COLUMNS,
     formatTurkishTime, formatNowClock, compassTr, formatParamShort,
     renderViewport1cmProgressive,
     drawMapOverlay, renderLegend, renderPointCard,
-    renderForecastTable, drawSkewT, drawHodograph, renderSkewTDetails
+    renderForecastTable, drawSkewT, drawHodograph, renderSkewTDetails,
+    drawEnsemblePlume
   };
 })();

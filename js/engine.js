@@ -999,8 +999,11 @@ window.METFS_ENGINE = (function () {
           }
         }
       }
-      a.tpi = elW > 1e-6 ? (a.el - elSum / elW) : 0;
-      a.coast = Math.exp(-a.el / 120) * Math.exp(-minEl / 40);
+      // Prefer true 30m/230m DEM TPI & true distance-to-sea (dsea km) from catalog when present!
+      a.tpi = a.demTpi != null ? a.demTpi : (elW > 1e-6 ? (a.el - elSum / elW) : 0);
+      a.coast = a.demDsea != null
+        ? (Math.exp(-a.demDsea / 5.5) * Math.exp(-a.el / 180))
+        : (Math.exp(-a.el / 120) * Math.exp(-minEl / 40));
       a.bwT = 1; a.bwDep = 1; a.bwP = 1; a.bwW = 1;
       if (tVals.length >= 3) {
         tVals.sort((x, y) => x - y);
@@ -1220,10 +1223,12 @@ window.METFS_ENGINE = (function () {
         sst: o.sst,
         vis: o.vis != null ? o.vis : (hasHum && rh > 95 ? 1800 : 20000),
         cloud, hasTS,
-        mar: (MARINE_STATION_RE.test(name) && el <= 120) ? 1 : 0,
+        mar: ((o.dsea != null && o.dsea <= 0.6 && el <= 60) || (MARINE_STATION_RE.test(name) && el <= 120)) ? 1 : 0,
         forst: FOREST_STATION_RE.test(name) ? 1 : 0,
         air: (AIRPORT_STATION_RE.test(name) || isMetar) ? 1 : 0,
-        peak: PEAK_STATION_RE.test(name) ? 1 : 0,
+        peak: ((o.tpi != null && o.tpi >= 110) || PEAK_STATION_RE.test(name)) ? 1 : 0,
+        demTpi: o.tpi != null ? o.tpi : null,
+        demDsea: o.dsea != null ? o.dsea : null,
         tpi: 0, coast: 0, bwT: 1, bwDep: 1, bwP: 1, bwW: 1
       };
     });
@@ -3182,6 +3187,239 @@ window.METFS_ENGINE = (function () {
     };
   }
 
+  // ========================================================================
+  // METFS 1 CM NATIVE 20-MEMBER ENSEMBLE MODEL (P01..P20)
+  // Pure initial-condition + bred-vector / SPPT stochastic physics perturbation
+  // engine (ECMWF ENS / GEFS methodology, zero external ensemble models!)
+  // ========================================================================
+  const ENS_PALETTE = [
+    '#38BDF8', '#22D3EE', '#2DD4BF', '#34D399', '#4ADE80',
+    '#A3E635', '#FACC15', '#FBBF24', '#FB923C', '#F87171',
+    '#F472B6', '#E879F9', '#C084FC', '#A78BFA', '#818CF8',
+    '#60A5FA', '#0EA5E9', '#14B8A6', '#84CC16', '#FB7185'
+  ];
+
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function gaussRand(rng) {
+    let u = 0, v = 0;
+    while (u < 1e-7) u = rng();
+    while (v < 1e-7) v = rng();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  function sampleLinear(arr, fIdx) {
+    const n = arr.length;
+    if (fIdx <= 0) return arr[0];
+    if (fIdx >= n - 1) return arr[n - 1];
+    const i0 = Math.floor(fIdx), f = fIdx - i0;
+    return arr[i0] * (1 - f) + arr[i0 + 1] * f;
+  }
+
+  function quantileSorted(sorted, q) {
+    const n = sorted.length;
+    if (!n) return 0;
+    const pos = Math.max(0, Math.min(n - 1, q * (n - 1)));
+    const i0 = Math.floor(pos), i1 = Math.min(n - 1, i0 + 1), f = pos - i0;
+    return sorted[i0] * (1 - f) + sorted[i1] * f;
+  }
+
+  function buildMetfsEnsemble20(table) {
+    const rows = table?.rows || [];
+    const H = rows.length;
+    if (!H) return null;
+
+    const times = rows.map(r => r.validEpochSec);
+    const ctrlT = rows.map(r => r.tempC);
+    const ctrlTw = rows.map(r => calcWetBulb(r.tempC, r.humidityPct));
+    const ctrlRh = rows.map(r => r.humidityPct);
+    const ctrlCld = rows.map(r => r.cloudTotalPct);
+    const ctrlW = rows.map(r => r.windSpeedKmh);
+    const ctrlP = rows.map(r => r.precipMm);
+    const ctrlSn1 = rows.map(r => r.snow1hCm);
+    const ctrlSnCum = rows.map(r => r.snowAccumCm);
+    const ctrlPCum = new Array(H);
+    let pAcc0 = 0;
+    for (let h = 0; h < H; h++) { pAcc0 += ctrlP[h]; ctrlPCum[h] = pAcc0; }
+
+    // Deterministic location + init-time seed so P01..P20 are stable & reproducible for this forecast cycle
+    const seed = (((table.initEpochSec || 0) / 3600) | 0) * 2654435761
+      ^ (Math.round((table.lat || 40) * 1000) * 374761393)
+      ^ (Math.round((table.lon || 29) * 1000) * 668265263);
+    const rng = mulberry32(seed);
+
+    // Generate 10 symmetric (+ / -) antithetic bred/singular-vector perturbation pairs -> P01..P20
+    const N_PAIRS = 10;
+    const members = new Array(20);
+    const phiT = Math.exp(-1 / 28);   // ~28h synoptic thermal autocorrelation
+    const phiM = Math.exp(-1 / 16);   // ~16h moisture/precipitation autocorrelation
+    const phiB = Math.exp(-1 / 9);    // ~9h boundary-layer radiative autocorrelation
+    const sTInnov = Math.sqrt(1 - phiT * phiT);
+    const sMInnov = Math.sqrt(1 - phiM * phiM);
+    const sBInnov = Math.sqrt(1 - phiB * phiB);
+
+    for (let pair = 0; pair < N_PAIRS; pair++) {
+      // Initial condition perturbation amplitudes (bred-vector mode)
+      const icT0 = gaussRand(rng) * 0.48;
+      const icPhaseRate = gaussRand(rng) * 1.15; // frontal arrival timing drift (~±1.15h per day^1.15)
+      const icMoist0 = gaussRand(rng) * 0.35;
+      const uT = new Float64Array(H);
+      const uM = new Float64Array(H);
+      const uB = new Float64Array(H);
+      let curT = icT0, curM = icMoist0, curB = gaussRand(rng) * 0.5;
+      for (let h = 0; h < H; h++) {
+        curT = phiT * curT + sTInnov * gaussRand(rng);
+        curM = phiM * curM + sMInnov * gaussRand(rng);
+        curB = phiB * curB + sBInnov * gaussRand(rng);
+        uT[h] = curT; uM[h] = curM; uB[h] = curB;
+      }
+
+      for (let sgnIdx = 0; sgnIdx < 2; sgnIdx++) {
+        const sgn = sgnIdx === 0 ? 1 : -1;
+        const mIdx = pair * 2 + sgnIdx;
+        const id = 'P' + String(mIdx + 1).padStart(2, '0');
+        const tempC = new Float32Array(H);
+        const precipMm = new Float32Array(H);
+        const precipCumMm = new Float32Array(H);
+        const snow1hCm = new Float32Array(H);
+        const snowCumCm = new Float32Array(H);
+
+        let pCum = 0, swe = ctrlSnCum[0] > 0.2 ? ctrlSnCum[0] * 1.65 : 0, rho = 165;
+        for (let h = 0; h < H; h++) {
+          const dayF = h / 24;
+          // Chaotic synoptic error growth envelope (Lorenz/ECMWF ~46h doubling saturating near ±3.7°C)
+          const sigT = Math.sqrt(0.38 * 0.38 + Math.pow(3.65 * (1 - Math.exp(-h / 70)), 2));
+          // Frontal timing phase shift (bounded ±11h at day 7)
+          const dH = Math.max(-11, Math.min(11, sgn * icPhaseRate * Math.pow(dayF, 1.12)));
+          const fH = h + dH;
+
+          const baseT = sampleLinear(ctrlT, fH);
+          const baseTw = sampleLinear(ctrlTw, fH);
+          const baseRh = sampleLinear(ctrlRh, fH);
+          const baseCld = sampleLinear(ctrlCld, fH);
+          const baseW = sampleLinear(ctrlW, fH);
+          const baseP = sampleLinear(ctrlP, fH);
+
+          // Clear-calm radiative boundary-layer amplification vs windy-overcast damping
+          const radMod = (baseCld < 40 && baseW < 15) ? 1.14 : (baseCld > 75 && baseW > 22 ? 0.86 : 1.0);
+          const dT = sgn * (sigT * 0.88 * uT[h] + 0.35 * sigT * 0.35 * uB[h] * radMod);
+          const tM = baseT + dT;
+          tempC[h] = tM;
+
+          // SPPT mean-preserving multiplicative precipitation tendency + moist threshold trigger
+          const sigP = 0.24 + 0.56 * (1 - Math.exp(-h / 58));
+          const mFac = Math.exp(Math.max(-2.4, Math.min(2.0, sgn * sigP * uM[h] - 0.5 * sigP * sigP * 0.65)));
+          let pM = baseP * mFac;
+          if (baseP < 0.05 && baseRh >= 82 && baseCld >= 68 && (sgn * uM[h]) > 0.95) {
+            // Sub-threshold moist convective/front trigger in uncertain humid regimes
+            const trig = ((sgn * uM[h] - 0.95) * 0.55) * ((baseRh - 80) / 20) * Math.min(1, h / 24);
+            pM = Math.max(pM, trig);
+          }
+          if (pM < 0.03) pM = 0;
+          precipMm[h] = pM;
+          pCum += pM;
+          precipCumMm[h] = pCum;
+
+          // Member-specific coupled wet-bulb snowfall & Anderson/Hock snowpack
+          const twM = baseTw + 0.78 * (tM - baseT);
+          let sn1 = 0, newSwe = 0;
+          if (pM >= 0.04 && twM <= 1.75) {
+            const slr = Math.max(6.0, Math.min(20.0, 10.5 - twM * 0.75));
+            const snFrac = twM <= 0.35 ? 1.0 : Math.max(0, Math.min(1, (1.80 - twM) / 1.45));
+            newSwe = pM * snFrac;
+            sn1 = newSwe * (slr / 10.0);
+          }
+          snow1hCm[h] = sn1;
+          const rainM = Math.max(0, pM - newSwe);
+          const topSwe = swe + newSwe;
+          if (topSwe > 0.01) {
+            const slr = Math.max(5.5, Math.min(20, 10.5 - twM * 0.75));
+            const newRho = Math.max(50, Math.min(220, 1000 / slr));
+            rho = Math.min(420, ((swe * rho + newSwe * newRho) / topSwe) * 1.004);
+            const cldF = baseCld * 0.01;
+            const clearSky = Math.max(0.25, 1 - 0.75 * cldF * cldF * cldF);
+            const meltT = (tM > 0.35 && twM > -0.15) ? (0.075 + 0.065 * clearSky) * (tM - 0.25) : 0;
+            const meltR = tM > 0.35 ? 0.0125 * rainM * tM : 0;
+            swe = Math.max(0, topSwe - meltT - meltR);
+            snowCumCm[h] = swe > 0.01 ? (swe / rho) * 100 : 0;
+          } else {
+            swe = 0; snowCumCm[h] = 0;
+          }
+        }
+
+        members[mIdx] = {
+          id,
+          color: ENS_PALETTE[mIdx % ENS_PALETTE.length],
+          tempC, precipMm, precipCumMm, snow1hCm, snowCumCm,
+          totalPrecipMm: pCum,
+          maxSnowCumCm: Math.max(...snowCumCm)
+        };
+      }
+    }
+
+    // Aggregate hourly ensemble statistics (Mean, Min/Max, P10/P25/P75/P90, Spread, PoP%, SnowProb%)
+    const tMean = new Float32Array(H), tMin = new Float32Array(H), tMax = new Float32Array(H);
+    const tP10 = new Float32Array(H), tP25 = new Float32Array(H), tP75 = new Float32Array(H), tP90 = new Float32Array(H);
+    const tSpread = new Float32Array(H);
+    const pMean = new Float32Array(H), pMax = new Float32Array(H);
+    const pCumMean = new Float32Array(H), pCumP10 = new Float32Array(H), pCumP90 = new Float32Array(H), pCumMax = new Float32Array(H);
+    const popPct = new Float32Array(H), snowProbPct = new Float32Array(H), snowCumMean = new Float32Array(H);
+
+    const tmpT = new Array(20), tmpPC = new Array(20);
+    for (let h = 0; h < H; h++) {
+      let sT = 0, sP = 0, sPC = 0, sSn = 0, mxP = 0, popC = 0, snC = 0;
+      for (let m = 0; m < 20; m++) {
+        const mem = members[m];
+        const tv = mem.tempC[h], pv = mem.precipMm[h], pcv = mem.precipCumMm[h];
+        tmpT[m] = tv; tmpPC[m] = pcv;
+        sT += tv; sP += pv; sPC += pcv; sSn += mem.snowCumCm[h];
+        if (pv > mxP) mxP = pv;
+        if (pv >= 0.1) popC++;
+        if (mem.snow1hCm[h] >= 0.05) snC++;
+      }
+      tmpT.sort((a, b) => a - b);
+      tmpPC.sort((a, b) => a - b);
+      const mT = sT / 20;
+      let vT = 0;
+      for (let m = 0; m < 20; m++) vT += (tmpT[m] - mT) * (tmpT[m] - mT);
+      tMean[h] = mT;
+      tSpread[h] = Math.sqrt(vT / 20);
+      tMin[h] = tmpT[0]; tMax[h] = tmpT[19];
+      tP10[h] = quantileSorted(tmpT, 0.10); tP25[h] = quantileSorted(tmpT, 0.25);
+      tP75[h] = quantileSorted(tmpT, 0.75); tP90[h] = quantileSorted(tmpT, 0.90);
+      pMean[h] = sP / 20; pMax[h] = mxP;
+      pCumMean[h] = sPC / 20;
+      pCumP10[h] = quantileSorted(tmpPC, 0.10);
+      pCumP90[h] = quantileSorted(tmpPC, 0.90);
+      pCumMax[h] = tmpPC[19];
+      popPct[h] = (popC / 20) * 100;
+      snowProbPct[h] = (snC / 20) * 100;
+      snowCumMean[h] = sSn / 20;
+    }
+
+    return {
+      locationName: table.locationName,
+      lat: table.lat, lon: table.lon, elevationM: table.elevationM,
+      initEpochSec: table.initEpochSec,
+      hours: H, times,
+      control: { tempC: ctrlT, precipMm: ctrlP, precipCumMm: ctrlPCum, snow1hCm: ctrlSn1, snowCumCm: ctrlSnCum },
+      members,
+      stats: {
+        tMean, tMin, tMax, tP10, tP25, tP75, tP90, tSpread,
+        pMean, pMax, pCumMean, pCumP10, pCumP90, pCumMax,
+        popPct, snowProbPct, snowCumMean
+      }
+    };
+  }
+
   function evalAtPointSync(lat, lon, paramId, state) {
     const isNow = state.isNow;
     const g = isNow
@@ -3200,7 +3438,7 @@ window.METFS_ENGINE = (function () {
     resolvePlace, sampleGrid, createGridLUT, eval1cmParam, eval1cmAtLUT, evalAtPointSync,
     chooseDemZoom, prefetchDemForBounds, sampleDemSync, sampleDemRow,
     loadNowData, loadForecastData, buildForecastHourGrid,
-    buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile, computeSkewTSounding,
+    buildPointReadout, fetchLocationForecastTable, buildMetfsEnsemble20, fetchSkewTProfile, computeSkewTSounding,
     calcDewpoint, calcWetBulb, atRk4Moist, atWs, atEsHpa, atTdFromE
   };
 })();

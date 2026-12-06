@@ -51,7 +51,14 @@
     skewTParcel: 'sb',
     skewTSounding: null,
     skewTSoundingIdx: -1,
-    skewTMeta: null
+    skewTMeta: null,
+
+    // Ensemble 20-member state
+    ensData: null,
+    ensPrecipMode: 'hourly',
+    ensSelectedMember: 'ALL',
+    ensHoverIdx: -1,
+    ensMeta: null
   };
 
   // ---- DOM Refs ----
@@ -242,6 +249,8 @@
     const icon = state.isDarkAppTheme ? 'light_mode' : 'dark_mode';
     const tblIcon = document.getElementById('tbl-theme-icon');
     if (tblIcon) tblIcon.textContent = icon;
+    const ensIcon = document.getElementById('ens-theme-icon');
+    if (ensIcon) ensIcon.textContent = icon;
     if (optDarkTheme) optDarkTheme.checked = state.isDarkAppTheme;
   }
 
@@ -255,6 +264,9 @@
     }
     if (state.skewTProfile && !document.getElementById('skewt-screen').classList.contains('hidden')) {
       renderSkewTUI();
+    }
+    if (state.ensData && !document.getElementById('ensemble-screen').classList.contains('hidden')) {
+      renderEnsembleUI();
     }
   }
 
@@ -340,6 +352,7 @@
         scheduleRedraw();
       },
       onOpenDetail: openLocationDetail,
+      onOpenEnsemble: () => openEnsembleScreen(state.tappedPoint),
       onOpenSkewT: () => openSkewTScreen(state.tappedPoint)
     });
   }
@@ -512,6 +525,7 @@
         if (act === 'step1') { state.stepHours = 1; renderTableUI(); }
         else if (act === 'step3') { state.stepHours = 3; renderTableUI(); }
         else if (act === 'cols') openColumnDialog();
+        else if (act === 'ensemble') openEnsembleScreen(state.detailTable);
         else if (act === 'skewt') openSkewTScreen();
         else if (act === 'print') window.print();
       }
@@ -689,9 +703,184 @@
       renderSkewTUI(null, true);
     };
   }
+  // ---- Interactive 20-Member METFS 1 CM Ensemble Screen ----
+  const ensCanvas = document.getElementById('ens-canvas');
+  const ensHoverBar = document.getElementById('ens-hover-bar');
+  const ensSummaryEl = document.getElementById('ens-summary');
+  const ensMemberChipsEl = document.getElementById('ens-member-chips');
+  const ensPrecipTabs = document.getElementById('ens-precip-tabs');
+
+  async function openEnsembleScreen(locOverride = null) {
+    const src = locOverride || state.detailTable || state.tappedPoint;
+    if (!src) return;
+    const loc = {
+      locationName: src.placeName || src.locationName || 'Konum',
+      lat: src.lat, lon: src.lon, elevationM: src.elevationM ?? 0
+    };
+    const scr = document.getElementById('ensemble-screen');
+    scr.classList.remove('hidden');
+    document.getElementById('ens-title').textContent = `ENSEMBLE · ${loc.locationName}`;
+    document.getElementById('ens-subtitle').textContent = `METFS 1 CM ENS (P01–P20) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    ensHoverBar.textContent = '20 üyeli METFS 1 CM Ensemble senaryoları hesaplanıyor...';
+    ensSummaryEl.innerHTML = '';
+    state.ensHoverIdx = -1;
+    state.ensSelectedMember = 'ALL';
+
+    try {
+      // Reuse already-fetched 7-day table if matching coordinates, else fetch METFS 1 CM deterministic control
+      let tbl = state.detailTable;
+      if (!tbl || Math.abs(tbl.lat - loc.lat) > 0.002 || Math.abs(tbl.lon - loc.lon) > 0.002) {
+        tbl = await Engine.fetchLocationForecastTable(loc.lat, loc.lon, loc.locationName, loc.elevationM);
+        state.detailTable = tbl;
+      }
+      state.ensData = Engine.buildMetfsEnsemble20(tbl);
+      renderEnsembleSummaryAndChips();
+      renderEnsembleUI();
+      ensHoverBar.textContent = 'Saatlik 20-üye değerlerini görmek için grafik üzerinde gezinin veya dokunun.';
+    } catch (e) {
+      ensHoverBar.textContent = 'Ensemble hesaplanamadı: ' + (e.message || e);
+    }
+  }
+
+  function renderEnsembleSummaryAndChips() {
+    const ens = state.ensData;
+    if (!ens) return;
+    const st = ens.stats;
+    let minMeanT = Infinity, maxMeanT = -Infinity, maxPop = 0, maxSnowP = 0, sumSpread = 0;
+    for (let i = 0; i < ens.hours; i++) {
+      if (st.tMean[i] < minMeanT) minMeanT = st.tMean[i];
+      if (st.tMean[i] > maxMeanT) maxMeanT = st.tMean[i];
+      if (st.popPct[i] > maxPop) maxPop = st.popPct[i];
+      if (st.snowProbPct[i] > maxSnowP) maxSnowP = st.snowProbPct[i];
+      sumSpread += st.tSpread[i];
+    }
+    const last = ens.hours - 1;
+    const pCumMean = st.pCumMean[last];
+    const pCumP10 = st.pCumP10[last], pCumP90 = st.pCumP90[last];
+    const avgSpread = sumSpread / Math.max(1, ens.hours);
+    const confLbl = avgSpread < 1.5 ? 'Yüksek Güven' : avgSpread < 2.4 ? 'Orta Güven' : 'Yüksek Belirsizlik';
+
+    ensSummaryEl.innerHTML = `
+      <div class="ens-kpi">
+        <span class="ens-kpi-lbl">7g Ort. Sıcaklık Aralığı</span>
+        <span class="ens-kpi-val">${minMeanT.toFixed(1)}° / ${maxMeanT.toFixed(1)}°C</span>
+        <span class="ens-kpi-sub">Kontrol + 20 üye (P01–P20)</span>
+      </div>
+      <div class="ens-kpi">
+        <span class="ens-kpi-lbl">7g Toplam Yağış (Ort.)</span>
+        <span class="ens-kpi-val">${pCumMean.toFixed(1)} mm</span>
+        <span class="ens-kpi-sub">%10–90 aralığı: ${pCumP10.toFixed(1)}–${pCumP90.toFixed(1)} mm</span>
+      </div>
+      <div class="ens-kpi">
+        <span class="ens-kpi-lbl">Maks. Yağış / Kar Olasılığı</span>
+        <span class="ens-kpi-val">%${Math.round(maxPop)} / %${Math.round(maxSnowP)}</span>
+        <span class="ens-kpi-sub">20 üye içinde eşik aşımı</span>
+      </div>
+      <div class="ens-kpi">
+        <span class="ens-kpi-lbl">Ensemble Yayılımı (σ)</span>
+        <span class="ens-kpi-val">±${avgSpread.toFixed(1)}°C</span>
+        <span class="ens-kpi-sub">${confLbl}</span>
+      </div>
+    `;
+
+    const chips = [
+      { id: 'ALL', label: 'Tümü (20)', color: '#38BDF8' },
+      { id: 'MEAN', label: 'Ortalama', color: '#EF4444' },
+      { id: 'CTRL', label: 'Kontrol', color: '#F59E0B' },
+      ...ens.members.map(m => ({ id: m.id, label: m.id, color: m.color }))
+    ];
+    ensMemberChipsEl.innerHTML = chips.map(c => `
+      <button class="ens-mchip ${state.ensSelectedMember === c.id ? 'selected' : ''}" data-mid="${c.id}">
+        <span class="ens-mchip-dot" style="background:${c.color};"></span>
+        <span>${c.label}</span>
+      </button>
+    `).join('');
+    ensMemberChipsEl.querySelectorAll('[data-mid]').forEach(btn => {
+      btn.onclick = () => {
+        state.ensSelectedMember = btn.dataset.mid;
+        ensMemberChipsEl.querySelectorAll('[data-mid]').forEach(b => b.classList.toggle('selected', b === btn));
+        renderEnsembleUI();
+        if (state.ensHoverIdx >= 0) updateEnsembleHoverText(state.ensHoverIdx);
+      };
+    });
+  }
+
+  function renderEnsembleUI() {
+    if (!state.ensData) return;
+    state.ensMeta = R.drawEnsemblePlume(ensCanvas, state.ensData, {
+      isDark: state.isDarkAppTheme,
+      precipMode: state.ensPrecipMode,
+      selectedMember: state.ensSelectedMember,
+      hoverIdx: state.ensHoverIdx
+    });
+  }
+
+  function updateEnsembleHoverText(idx) {
+    const ens = state.ensData;
+    if (!ens || idx < 0 || idx >= ens.hours) return;
+    const st = ens.stats;
+    const isCum = state.ensPrecipMode === 'cum';
+    const pUnit = isCum ? 'mm (toplam)' : 'mm/s';
+    const pMeanVal = isCum ? st.pCumMean[idx] : st.pMean[idx];
+    const pCtrlVal = isCum ? ens.control.precipCumMm[idx] : ens.control.precipMm[idx];
+    let extra = '';
+    if (state.ensSelectedMember.startsWith('P')) {
+      const mem = ens.members.find(m => m.id === state.ensSelectedMember);
+      if (mem) {
+        const mp = isCum ? mem.precipCumMm[idx] : mem.precipMm[idx];
+        extra = ` • ${mem.id}: ${mem.tempC[idx].toFixed(1)}°C / ${mp.toFixed(1)} mm`;
+      }
+    }
+    ensHoverBar.textContent =
+      `${R.formatTurkishTime(ens.times[idx])} • Ort: ${st.tMean[idx].toFixed(1)}°C (${st.tMin[idx].toFixed(1)}..${st.tMax[idx].toFixed(1)}°, ±${st.tSpread[idx].toFixed(1)}°) • Kontrol: ${ens.control.tempC[idx].toFixed(1)}°C • Yağış Ort: ${pMeanVal.toFixed(1)} ${pUnit} (Knt: ${pCtrlVal.toFixed(1)}) • Yağış Olas.: %${Math.round(st.popPct[idx])} • Kar Olas.: %${Math.round(st.snowProbPct[idx])}${extra}`;
+  }
+
+  function handleEnsembleHover(clientX) {
+    if (!state.ensMeta || !state.ensData) return;
+    const rect = ensCanvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const { padL, plotW, N } = state.ensMeta;
+    const frac = Math.max(0, Math.min(1, (x - padL) / Math.max(1, plotW)));
+    const idx = Math.round(frac * (N - 1));
+    if (idx !== state.ensHoverIdx) {
+      state.ensHoverIdx = idx;
+      updateEnsembleHoverText(idx);
+      renderEnsembleUI();
+    }
+  }
+  if (ensCanvas) {
+    ensCanvas.addEventListener('mousemove', e => handleEnsembleHover(e.clientX));
+    ensCanvas.addEventListener('touchstart', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX); }, { passive: true });
+    ensCanvas.addEventListener('touchmove', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX); }, { passive: true });
+  }
+  if (ensPrecipTabs) {
+    ensPrecipTabs.querySelectorAll('[data-pmode]').forEach(btn => {
+      btn.onclick = () => {
+        state.ensPrecipMode = btn.dataset.pmode;
+        ensPrecipTabs.querySelectorAll('[data-pmode]').forEach(b => b.classList.toggle('selected', b === btn));
+        renderEnsembleUI();
+        if (state.ensHoverIdx >= 0) updateEnsembleHoverText(state.ensHoverIdx);
+      };
+    });
+  }
+  const ensBackBtn = document.getElementById('ens-back-btn');
+  if (ensBackBtn) ensBackBtn.onclick = () => document.getElementById('ensemble-screen').classList.add('hidden');
+  const ensThemeBtn = document.getElementById('ens-theme-btn');
+  if (ensThemeBtn) ensThemeBtn.onclick = toggleTheme;
+  const ensExportBtn = document.getElementById('ens-export-btn');
+  if (ensExportBtn) ensExportBtn.onclick = () => {
+    const a = document.createElement('a');
+    a.download = `METFS-Ensemble-${state.ensData?.locationName || 'konum'}.png`;
+    a.href = ensCanvas.toDataURL('image/png');
+    a.click();
+  };
+
   window.addEventListener('resize', () => {
     if (state.skewTSounding && !document.getElementById('skewt-screen').classList.contains('hidden')) {
       renderSkewTUI(null, false);
+    }
+    if (state.ensData && !document.getElementById('ensemble-screen').classList.contains('hidden')) {
+      renderEnsembleUI();
     }
   });
 
