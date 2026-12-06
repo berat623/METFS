@@ -210,7 +210,7 @@
       loadingOverlay.classList.remove('hidden');
       loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
       if (loading) {
-        loadingSub.textContent = 'Veriler indiriliyor';
+        loadingSub.textContent = state.isNow ? 'Canlı veriler indiriliyor' : 'UKMO 10 km → 1 cm indirgeniyor';
         loadingSub.style.color = 'var(--on-surface-variant)';
         loadingTrack.classList.remove('hidden');
         loadingPct.classList.remove('hidden');
@@ -409,8 +409,8 @@
     state.forecastLoading = true;
     if (showOverlay) setLoading(true, 0.15);
     try {
-      state.forecastData = await Engine.loadForecastData(p => { if (showOverlay) setLoading(true, p); });
-      state.selectedHour = Math.round(state.forecastData.nowRefHour / 3) * 3;
+      state.forecastData = await Engine.loadForecastData(p => { if (showOverlay) setLoading(true, p); }, state.nowData);
+      state.selectedHour = state.forecastData.nowRefHour;
       if (!state.isReady) showChrome();
       setLoading(false);
       syncModeUI();
@@ -483,7 +483,8 @@
       state.detailTable = await Engine.fetchLocationForecastTable(
         state.tappedPoint.lat,
         state.tappedPoint.lon,
-        state.tappedPoint.placeName
+        state.tappedPoint.placeName,
+        state.tappedPoint.elevationM
       );
       state.selectedDay = null;
       document.getElementById('table-screen').classList.remove('hidden');
@@ -596,7 +597,7 @@
     const scr = document.getElementById('skewt-screen');
     scr.classList.remove('hidden');
     document.getElementById('skewt-title').textContent = `SKEW-T · ${loc.locationName}`;
-    document.getElementById('skewt-subtitle').textContent = `METFS 1 CM Sonda · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    document.getElementById('skewt-subtitle').textContent = `UKMO 10 km → METFS 1 CM Sonda · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
     skewtDiagEl.textContent = '16 basınç seviyesi indiriliyor ve termodinamik profil hesaplanıyor...';
     skewtIndicesEl.innerHTML = '';
     if (skewtTableWrapEl) skewtTableWrapEl.innerHTML = '';

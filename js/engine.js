@@ -1173,18 +1173,79 @@ window.METFS_ENGINE = (function () {
       return mslp * Math.pow(ratio, 5.25588);
     }
 
-    // 3. 1 cm Temperature (elevation lapse + 2D solar aspect + coastal moderation)
+    // 3. 1 cm Temperature: UKMO 10 km dynamic upper-air lapse + solar slope physics + cold-advection (Forecast)
+    //    vs sea-level reduced Barnes lapse + 2D aspect (NOW)
     const slopeMag = Math.hypot(slopeX, slopeY);
-    const aspectAdj = isSea ? 0 : Math.max(-0.45, Math.min(0.45, slopeY * 0.013 - slopeX * 0.004));
-    const tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
-    if (paramId === 'TEMPERATURE') return tC;
-
-    // 4. 1 cm Wind & Orographic Vertical Forcing w_oro = V · ∇z
+    const baseElev = S('ELEV') || 0;
     const u = S('WIND_U') || 0;
     const v = S('WIND_V') || 0;
     const wBase = Math.hypot(u, v);
-    // Positive wOro = upslope lifting (orographic cloud/precip enhancement); negative = downslope foehn drying
     const wOro = isSea ? 0 : Math.max(-1.0, Math.min(1.0, (u * slopeX - v * slopeY) * 0.0018));
+
+    let tC, aspectAdj;
+    if (isForecast && Number.isFinite(S('LAPSE_LOW'))) {
+      const tRaw = S('T_RAW');
+      const dz = isSea ? 0 : (z - baseElev);
+      const lapseLow = S('LAPSE_LOW');
+      const lapseMid = S('LAPSE_MID');
+      const wMid = Math.max(0, Math.min(1, (z - 400) / 800));
+      const lapse = lapseLow * (1 - wMid) + lapseMid * wMid; // negative K/m (e.g. -0.0068)
+      const sinAlt = S('SOLAR_SIN_ALT') || 0;
+      const cosAlt = S('SOLAR_COS_ALT') || 0;
+      const sinAz = S('SOLAR_SIN_AZ') || 0;
+      const cosAz = S('SOLAR_COS_AZ') || 0;
+      const cldEst = (S('CLOUD_COVER') || 0) * 0.01;
+      const acikSw = Math.max(0.12, 1 - 0.72 * cldEst * cldEst);
+      const acikLw = Math.max(0.10, 1 - 0.80 * cldEst * cldEst);
+      const wsMsBase = wBase / 3.6;
+
+      // Exact Physics30mEngine.kt solar incidence on 1 cm sloped terrain (normalized 30 m gradient)
+      let solarSlopeAdj = 0;
+      if (!isSea && sinAlt > 0.06) {
+        const dzdx = slopeX / 30, dzdy = slopeY / 30; // +dzdy = rising North -> south-facing
+        const invN = 1 / Math.sqrt(1 + dzdx * dzdx + dzdy * dzdy);
+        const cosI = Math.max(0, (sinAlt + cosAlt * (-dzdx * sinAz - dzdy * cosAz)) * invN);
+        const windDamp = Math.exp(-Math.max(0, wsMsBase - 1.5) / 7.0);
+        solarSlopeAdj = Math.max(-1.4, Math.min(1.6, 2.5 * (cosI - sinAlt) * acikSw * windDamp));
+      }
+      // Nighttime radiative boundary-layer lapse damping & bounded downward extrapolation
+      const nightW = Math.max(0, Math.min(1, (0.12 - sinAlt) / 0.12));
+      const stabF = nightW > 0.5 ? Math.max(0.62, Math.min(1, 0.70 + 0.30 * Math.tanh((wsMsBase - 1.5) / 2.5))) : 1;
+      let lapseEff;
+      if (dz >= 0) {
+        lapseEff = lapse * stabF;
+      } else {
+        const blLapse = Math.max(lapse, -0.0052);
+        lapseEff = blLapse * (tRaw < 4.5 ? 0.35 : 0.52);
+      }
+      aspectAdj = isSea ? 0 : Math.max(-0.55, Math.min(0.55, solarSlopeAdj * 0.45 + slopeY * 0.010 - slopeX * 0.003));
+      tC = tRaw + lapseEff * dz + (isSea ? 0.35 : solarSlopeAdj);
+
+      // Arctic cold-advection boundary-layer relaxation (fixes UKMO 10 km warm-sea smearing in winter storms)
+      const t925 = S('T925'), t850 = S('T850'), gh925 = S('GH925');
+      if (!isSea && Number.isFinite(t925) && t925 <= 0.5 && t850 <= -3.5 && (tC - t925) > 4.6) {
+        const tMaxAdiab = t925 + 0.0085 * Math.max(120, gh925 - z);
+        if (tC > tMaxAdiab) {
+          const mixW = Math.max(0.45, Math.min(0.72, 0.48 + 0.22 * Math.min(wsMsBase / 10, 1)));
+          tC -= mixW * (tC - tMaxAdiab);
+        }
+      }
+      // Evaporative rain-shaft cooling in moderate/heavy UKMO precipitation
+      const pRaw = S('PRECIPITATION') || 0;
+      if (pRaw >= 0.35 && tC >= 0.2 && tC <= 5.5 && Number.isFinite(t850) && t850 <= 1.2) {
+        const coldAloft = Math.max(0.2, Math.min(1, (1.2 - t850) / 5.0));
+        const inten = Math.max(0, Math.min(1, (pRaw - 0.30) / 3.0));
+        tC -= Math.min(Math.max(0, tC - 0.1), 1.05 * coldAloft * inten);
+      } else if (nightW > 0.3 && !isSea && dz < -40) {
+        // Subtle calm-night valley cold-pool below UKMO 10 km mean elevation
+        const calmF = Math.exp(-wsMsBase / 3.0);
+        tC -= Math.min(1.6, nightW * acikLw * calmF * Math.min(1.2, -dz / 180) * 1.1);
+      }
+    } else {
+      aspectAdj = isSea ? 0 : Math.max(-0.45, Math.min(0.45, slopeY * 0.013 - slopeX * 0.004));
+      tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
+    }
+    if (paramId === 'TEMPERATURE') return tC;
 
     // 5. 1 cm Dewpoint (elevation lapse + foehn drying on lee slopes + marine moisture)
     const tdSl = S('TD_SL');
@@ -1202,7 +1263,6 @@ window.METFS_ENGINE = (function () {
     }
 
     // 7. 1 cm Wind Speed (Jackson-Hunt ridge speed-up with physical slope + marine log profile)
-    const baseElev = S('ELEV') || 0;
     // slopeMag is standardized in meters per 30 m step (tan(alpha) = slopeMag / 30)
     const ridgeBoost = isSea ? 0 : Math.min(0.32, (slopeMag / 30) * 0.95);
     const topoFactor = isSea ? 1.24 : Math.max(0.68, Math.min(1.78, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
@@ -1314,12 +1374,18 @@ window.METFS_ENGINE = (function () {
 
     if (paramId === 'RADAR' && !Number.isNaN(dbzVal)) return dbzVal;
 
-    const precipForType = isForecast ? oroPrecip : (oroPrecip >= 0.10 ? oroPrecip : 0);
-    const pType = calcPrecipType(precipForType, tC, twC, null, capeVal, {
-      rh, dbz: Number.isNaN(dbzVal) ? precipToDbz(oroPrecip) : dbzVal,
-      hasThunder: lightBase >= 0.15 || capeVal >= 450,
-      freezingLevelM: frzLvl, tAloft
-    });
+    // Multi-level UKMO Birk-Bourgouin wet-bulb melting/refreezing energy classifier in Forecast mode!
+    let pType;
+    if (isForecast && Number.isFinite(S('T850'))) {
+      pType = evalUkmoPrecipType1cm(oroPrecip, tC, tdC, rh, twC, z, pSurf, wOro, capeVal, S);
+    } else {
+      const precipForType = isForecast ? oroPrecip : (oroPrecip >= 0.10 ? oroPrecip : 0);
+      pType = calcPrecipType(precipForType, tC, twC, null, capeVal, {
+        rh, dbz: Number.isNaN(dbzVal) ? precipToDbz(oroPrecip) : dbzVal,
+        hasThunder: lightBase >= 0.15 || capeVal >= 450,
+        freezingLevelM: frzLvl, tAloft
+      });
+    }
 
     if (Number.isNaN(dbzVal)) {
       dbzVal = simulateRadarDbz(oroPrecip, pType, twC, capeVal);
@@ -1457,64 +1523,307 @@ window.METFS_ENGINE = (function () {
     return { updatedEpochSec: Math.floor(Date.now() / 1000), counts: { mgm: obs.length, metar: 0 }, obs };
   }
 
-  // ---- METFS 1 CM: 7-Day (168h) Real Forecast Grid (6x7 = 42 pts + MSLP) ----
-  async function loadForecastData(onProgress) {
+  /**
+   * 1:1 Web Port of Physics30mEngine.kt evalPrecipTypeAndSnow30mFast:
+   * Integrates Birk-Bourgouin wet-bulb positive/negative energy (PA_sfc, NA_sfc, PA_elev, hTw0Agl)
+   * across UKMO 10 km deterministic 925 / 850 / 700 / 500 hPa levels + Kain (2000) diabatic melting cooling,
+   * Matsuo-Sasyo (1981) melting guardrails, and K-Index / Total Totals / CAPE / 0-6 km Shear convection!
+   */
+  function evalUkmoPrecipType1cm(precipMmH, t2m, d2m, rh30, tw30, zElev, pSfc, wOro30, capeBase, S) {
+    if (precipMmH < 0.03) return PrecipTypeCode.NONE;
+    const tRaw = S('T_RAW') ?? t2m;
+    const dT30 = Math.max(-5, Math.min(5, t2m - tRaw));
+    const oroLift = Math.tanh(wOro30 * 2.5);
+    const kIndex30 = (S('K_INDEX') || 0) + 0.45 * dT30 + 2.4 * oroLift;
+    const tt30 = (S('TOTAL_TOTALS') || 0) + 0.40 * dT30 + 2.0 * oroLift;
+    const shear06 = S('SHEAR_06') || 0;
+    const cape30 = Math.max(0, capeBase * Math.max(0.65, Math.min(1.5, 1 + 0.05 * dT30 + 0.25 * oroLift)));
+
+    const t925 = (S('T925') ?? (t2m - 4)) - 0.70 * oroLift;
+    const t850 = (S('T850') ?? (t2m - 8)) - 0.90 * oroLift;
+    const t700 = (S('T700') ?? (t2m - 17)) - 0.45 * oroLift;
+    const t500 = S('T500') ?? (t2m - 32);
+    const rh925 = Math.max(5, Math.min(100, (S('RH925') ?? 75) + 8 * oroLift));
+    const rh850 = Math.max(5, Math.min(100, (S('RH850') ?? 75) + 10 * oroLift));
+    const rh700 = Math.max(5, Math.min(100, (S('RH700') ?? 65) + 5 * oroLift));
+    const gh925 = S('GH925') || 780;
+    const gh850 = S('GH850') || 1460;
+    const gh700 = S('GH700') || 3000;
+
+    // Kain (2000) latent-heat-of-melting diabatic cooling near 0°C wet-bulb
+    const meltProx = Math.max(0, Math.min(1, (2.35 - tw30) / 1.75));
+    const heavyCold = (t850 <= -1.0 && precipMmH >= 1.2)
+      ? 0.35 * Math.max(0, Math.min(1, (precipMmH - 1.2) / 2.8)) * Math.max(0.25, Math.min(1, (-1.0 - t850) / 4.0))
+      : 0;
+    const diabCool = -(0.18 * Math.min(precipMmH, 2.5) / 2.5 + heavyCold) * meltProx;
+    const twSfcEff = tw30 + diabCool - 0.14 * Math.max(0, oroLift) * meltProx;
+
+    // Integrate Birk-Bourgouin wet-bulb energy from 1 cm surface through 925 -> 850 -> 700 -> 500 hPa
+    const lvls = [
+      [925, gh925, t925, rh925],
+      [850, gh850, t850, rh850],
+      [700, gh700, t700, rh700],
+      [500, 5500,  t500, 55]
+    ];
+    let prevP = pSfc, prevLnP = Math.log(Math.max(400, pSfc)), prevZ = zElev, prevTw = twSfcEff;
+    let paSfc = 0, naSfc = 0, paElev = 0;
+    let leftSfcCold = twSfcEff > 0, hitWarmNose = false, hitSfcFreeze = twSfcEff <= 0;
+    let hTw0Agl = twSfcEff <= 0 ? 0 : 5000;
+    let minTColC = t2m;
+
+    for (let li = 0; li < lvls.length; li++) {
+      const [pHpa, gh, tL, rhL] = lvls[li];
+      if (pHpa >= prevP - 3 || gh <= prevZ + 15) continue;
+      if (tL < minTColC) minTColC = tL;
+      const twL = calcWetBulb(tL, rhL) + diabCool * 0.35;
+      const curLnP = Math.log(pHpa);
+      const dLnP = prevLnP - curLnP;
+
+      if (!hitSfcFreeze && prevTw > 0 && twL <= 0) {
+        const frac = prevTw / Math.max(prevTw - twL, 1e-4);
+        hTw0Agl = Math.max(0, (prevZ + frac * (gh - prevZ)) - zElev);
+        hitSfcFreeze = true;
+      }
+
+      let posE = 0, negE = 0;
+      if (prevTw >= 0 && twL >= 0) posE = 287.05 * 0.5 * (prevTw + twL) * dLnP;
+      else if (prevTw <= 0 && twL <= 0) negE = 287.05 * 0.5 * (-prevTw - twL) * dLnP;
+      else if (prevTw > 0) {
+        const fP = prevTw / Math.max(prevTw - twL, 1e-4);
+        posE = 287.05 * 0.5 * prevTw * fP * dLnP;
+        negE = 287.05 * 0.5 * (-twL) * (1 - fP) * dLnP;
+      } else {
+        const fN = (-prevTw) / Math.max(twL - prevTw, 1e-4);
+        negE = 287.05 * 0.5 * (-prevTw) * fN * dLnP;
+        posE = 287.05 * 0.5 * twL * (1 - fN) * dLnP;
+      }
+
+      if (twSfcEff <= 0) {
+        if (!leftSfcCold) {
+          naSfc += negE;
+          if (posE > 0) { leftSfcCold = true; hitWarmNose = true; paElev += posE; }
+        } else if (hitWarmNose && posE > 0) {
+          paElev += posE;
+        }
+      } else if (!hitSfcFreeze || (prevTw > 0 && twL <= 0)) {
+        paSfc += posE;
+      }
+      prevP = pHpa; prevLnP = curLnP; prevZ = gh; prevTw = twL;
+    }
+
+    // Convective Severe / Hail / Thunderstorm Rain (K-Index + Total Totals + CAPE + Shear)
+    if ((cape30 >= 850 || (cape30 >= 500 && shear06 >= 16)) && precipMmH >= 6.5) {
+      return PrecipTypeCode.HAIL;
+    }
+    if ((cape30 >= 320 || (kIndex30 >= 31 && tt30 >= 50 && precipMmH >= 1.5)) && tw30 > 1.2) {
+      return PrecipTypeCode.THUNDERSTORM_RAIN;
+    }
+    // Cold-core convective graupel (steep 850-500 lapse + low freezing level)
+    if (tw30 >= -1.5 && tw30 <= 2.1 && hTw0Agl <= 900 && (t850 - t500) >= 27 && (cape30 >= 120 || precipMmH >= 2.0)) {
+      return PrecipTypeCode.GRAUPEL;
+    }
+
+    // Warm-nose Freezing Rain vs Ice Pellets (Bourgouin 2000)
+    const hasWarmNose = minTColC <= -3.5 && paElev >= 4.5 && twSfcEff <= 0.15 && t2m <= 0.45;
+    if (minTColC > -3.5 && t2m <= -0.15 && tw30 <= 0.0) return PrecipTypeCode.FREEZING_RAIN;
+    if (hasWarmNose) {
+      if (naSfc >= (48 + 0.66 * paElev)) return PrecipTypeCode.ICE_PELLETS;
+      return t2m <= 0.15 ? PrecipTypeCode.FREEZING_RAIN : PrecipTypeCode.SLEET_MIX;
+    }
+
+    // Matsuo-Sasyo & Pruppacher-Klett exact melting guardrails
+    const maxSleetTw = (precipMmH >= 1.5 && t850 <= -4.5) ? 2.15 : 1.95;
+    const maxSleetT = rh30 < 68 ? 4.10 : 3.65;
+    if (minTColC > -3.5 || tw30 > maxSleetTw || t2m > maxSleetT || paSfc > 34.0 || hTw0Agl > 540) {
+      return PrecipTypeCode.RAIN;
+    }
+    const pureSnow = (tw30 <= 1.35 && t2m <= 2.45 && paSfc <= 20.5 && hTw0Agl <= 380) ||
+      (t850 <= -5.0 && tw30 <= 1.60 && twSfcEff <= 1.35 && t2m <= 2.65 && paSfc <= 24.0 && hTw0Agl <= 440);
+    if (pureSnow) return PrecipTypeCode.SNOW;
+    return PrecipTypeCode.SLEET_MIX;
+  }
+
+  function calcSolarParams(epochSec, latDeg, lonDeg) {
+    const dayOfYear = Math.floor((epochSec % 31556952) / 86400) + 1;
+    const utcH = ((epochSec % 86400) + 86400) % 86400 / 3600;
+    const decl = (23.44 * Math.PI / 180) * Math.sin((2 * Math.PI * (dayOfYear - 81)) / 365);
+    const ha = (((utcH + lonDeg / 15) - 12) * 15 * Math.PI) / 180;
+    const latR = (latDeg * Math.PI) / 180;
+    const sinAlt = Math.sin(latR) * Math.sin(decl) + Math.cos(latR) * Math.cos(decl) * Math.cos(ha);
+    const cosAlt = Math.max(1e-4, Math.sqrt(Math.max(0, 1 - sinAlt * sinAlt)));
+    const sinAz = sinAlt > 0.001 ? (-Math.cos(decl) * Math.sin(ha)) / cosAlt : 0;
+    const cosAz = sinAlt > 0.001 ? (Math.sin(decl) - Math.sin(latR) * sinAlt) / (Math.cos(latR) * cosAlt) : 0;
+    return { sinAlt, cosAlt, sinAz, cosAz };
+  }
+
+  // ---- METFS 1 CM: UKMO Global Deterministic 10 km (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
+  async function loadForecastData(onProgress, nowData = null) {
     if (onProgress) onProgress(0.15);
-    const rows = 6, cols = 7;
-    const lats = [], lons = [];
+    const rows = 10, cols = 12;
+    const lats = [], lons = [], latNums = [], lonNums = [];
     for (let j = 0; j < rows; j++) {
       const lat = KOCAELI.LAT_MAX - (j / (rows - 1)) * (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN);
       for (let i = 0; i < cols; i++) {
         const lon = KOCAELI.LON_MIN + (i / (cols - 1)) * (KOCAELI.LON_MAX - KOCAELI.LON_MIN);
+        latNums.push(lat); lonNums.push(lon);
         lats.push(lat.toFixed(3));
         lons.push(lon.toFixed(3));
       }
     }
     const vars = [
       'temperature_2m', 'relative_humidity_2m', 'dew_point_2m', 'apparent_temperature',
-      'precipitation', 'snowfall', 'snow_depth', 'weather_code',
+      'precipitation', 'snowfall', 'weather_code',
       'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
-      'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl'
+      'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl',
+      'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
+      'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
+      'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
+      'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa', 'geopotential_height_500hPa'
     ].join(',');
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=${vars}&forecast_days=8&timezone=UTC&timeformat=unixtime`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
 
     if (onProgress) onProgress(0.35);
     const res = await fetch(url);
-    if (!res.ok) throw new Error('Tahmin verisi indirilemedi (HTTP ' + res.status + ')');
+    if (!res.ok) throw new Error('UKMO 10 km tahmin verisi indirilemedi (HTTP ' + res.status + ')');
     const raw = await res.json();
     const list = Array.isArray(raw) ? raw : [raw];
     if (onProgress) onProgress(0.75);
 
-    const times = list[0].hourly.time;
-    const maxHours = Math.min(169, times.length);
-    const initEpochSec = times[0];
+    const timesAll = list[0].hourly.time;
+    const tArr0 = list[0].hourly.temperature_2m;
+    let validHours = 0;
+    for (let h = 0; h < timesAll.length; h++) {
+      if (tArr0[h] != null) validHours = h + 1;
+    }
+    const maxHours = Math.max(24, Math.min(169, validHours));
+    const initEpochSec = timesAll[0];
     const nowSec = Math.floor(Date.now() / 1000);
     let nowRefHour = 0;
     for (let h = 0; h < maxHours; h++) {
-      if (times[h] <= nowSec) nowRefHour = h;
+      if (timesAll[h] <= nowSec) nowRefHour = h;
     }
 
     const elevs = list.map(item => item.elevation || 0);
+    const nPts = list.length;
+
+    // Live MGM/METAR station assimilation bias at nowRefHour (decays smoothly over 0..12h like Physics30mEngine.kt)
+    const biasT = new Float32Array(nPts);
+    const biasTd = new Float32Array(nPts);
+    const initSnowCm = new Float32Array(nPts);
+    if (nowData && nowData.marmaraGrid) {
+      const mg = nowData.marmaraGrid;
+      for (let k = 0; k < nPts; k++) {
+        const la = latNums[k], lo = lonNums[k], el = elevs[k];
+        const obsTSl = sampleGrid(mg, 'T_SL', la, lo);
+        const obsTdSl = sampleGrid(mg, 'TD_SL', la, lo);
+        const hr = list[k].hourly;
+        const ukT = hr.temperature_2m[nowRefHour];
+        const ukTd = hr.dew_point_2m[nowRefHour];
+        if (Number.isFinite(obsTSl) && ukT != null) {
+          const obsTAtEl = obsTSl - 0.0065 * el;
+          biasT[k] = Math.max(-4.5, Math.min(4.5, obsTAtEl - ukT));
+        }
+        if (Number.isFinite(obsTdSl) && ukTd != null) {
+          const obsTdAtEl = obsTdSl - 0.0020 * el;
+          biasTd[k] = Math.max(-4.5, Math.min(4.5, obsTdAtEl - ukTd));
+        }
+        const obsSn = sampleGrid(mg, 'SNOW_DEPTH', la, lo);
+        const snW = sampleGrid(mg, 'SNOW_W', la, lo);
+        const snElev = snW > 0.01 ? sampleGrid(mg, 'SNOW_ELEV', la, lo) / snW : 9999;
+        if (Number.isFinite(obsSn) && obsSn >= 0.5 && el >= snElev - 200) {
+          initSnowCm[k] = obsSn;
+        }
+      }
+    }
+
+    // 7-Day Forward-Integrated Anderson (1976) + Hock (2003) Snowpack Accumulation Cube
+    // (UKMO Open-Meteo omits snow_depth, so integrating SWE + density compaction + melt gives exact 1 cm snowpack!)
+    const snowAccum = new Array(nPts);
+    for (let k = 0; k < nPts; k++) {
+      const hr = list[k].hourly;
+      const out = new Float32Array(maxHours);
+      let swe = initSnowCm[k] > 0.2 ? initSnowCm[k] * 1.65 : 0; // mm SWE (rho ~ 165 kg/m3)
+      let rho = 165;
+      for (let h = 0; h < maxHours; h++) {
+        const t2 = hr.temperature_2m[h] ?? 8;
+        const rh = hr.relative_humidity_2m[h] ?? 70;
+        const tw = calcWetBulb(t2, rh);
+        const pMm = hr.precipitation[h] ?? 0;
+        const sfCm = hr.snowfall[h] ?? 0;
+        const cld = (hr.cloud_cover[h] ?? 50) * 0.01;
+
+        let newSwe = 0, rainMm = pMm;
+        if (pMm >= 0.03 && tw <= 1.8) {
+          const snowFrac = tw <= 0.35 ? 1.0 : Math.max(0, Math.min(1, (1.85 - tw) / 1.50));
+          newSwe = Math.max(pMm * snowFrac, sfCm > 0 ? sfCm * 1.0 : 0);
+          rainMm = Math.max(0, pMm - newSwe);
+        } else if (sfCm > 0.02 && tw <= 2.0) {
+          newSwe = sfCm * 1.0;
+          rainMm = Math.max(0, pMm - newSwe);
+        }
+
+        const topSwe = swe + newSwe;
+        if (topSwe > 0.01) {
+          const slr = Math.max(5.5, Math.min(20, 10.5 - tw * 0.75));
+          const newRho = Math.max(50, Math.min(220, 1000 / slr));
+          rho = Math.min(420, ((swe * rho + newSwe * newRho) / topSwe) * 1.004);
+          const clearSky = Math.max(0.25, 1 - 0.75 * cld * cld * cld);
+          const meltThermal = (t2 > 0.35 && tw > -0.15) ? (0.075 + 0.065 * clearSky) * (t2 - 0.25) : 0;
+          const meltRain = t2 > 0.35 ? 0.0125 * rainMm * t2 : 0;
+          swe = Math.max(0, topSwe - meltThermal - meltRain);
+          out[h] = swe > 0.01 ? (swe / rho) * 100 : 0;
+        } else {
+          swe = 0; out[h] = 0;
+        }
+      }
+      snowAccum[k] = out;
+    }
+
     if (onProgress) onProgress(1.0);
 
     return {
+      model: 'UKMO Global Deterministic 10 km',
       domain: KOCAELI,
       rows, cols, initEpochSec,
-      times: times.slice(0, maxHours),
+      times: timesAll.slice(0, maxHours),
       maxHour: maxHours - 1,
-      nowRefHour, points: list, elevs
+      nowRefHour, points: list, elevs,
+      biasT, biasTd, snowAccum
     };
   }
 
   function buildForecastHourGrid(fc, hourIdx) {
     const h = Math.max(0, Math.min(fc.maxHour, hourIdx));
-    const nx = 40, ny = 30;
+    const nx = 48, ny = 36;
     const n = nx * ny;
+    const validEpoch = fc.times[h] || (fc.initEpochSec + h * 3600);
+    const sol = calcSolarParams(validEpoch, 40.40, 29.22);
+
     const g = {
       domain: fc.domain, nx, ny,
       T_SL: new Float32Array(n),
       TD_SL: new Float32Array(n),
+      T_RAW: new Float32Array(n),
       ELEV: new Float32Array(n),
+      LAPSE_LOW: new Float32Array(n),
+      LAPSE_MID: new Float32Array(n),
+      T925: new Float32Array(n),
+      RH925: new Float32Array(n),
+      GH925: new Float32Array(n),
+      T850: new Float32Array(n),
+      RH850: new Float32Array(n),
+      GH850: new Float32Array(n),
+      T700: new Float32Array(n),
+      RH700: new Float32Array(n),
+      GH700: new Float32Array(n),
+      T500: new Float32Array(n),
+      K_INDEX: new Float32Array(n),
+      TOTAL_TOTALS: new Float32Array(n),
+      SHEAR_06: new Float32Array(n),
+      SOLAR_SIN_ALT: new Float32Array(n).fill(sol.sinAlt),
+      SOLAR_COS_ALT: new Float32Array(n).fill(sol.cosAlt),
+      SOLAR_SIN_AZ: new Float32Array(n).fill(sol.sinAz),
+      SOLAR_COS_AZ: new Float32Array(n).fill(sol.cosAz),
       TEMPERATURE: new Float32Array(n),
       DEWPOINT: new Float32Array(n),
       HUMIDITY: new Float32Array(n),
@@ -1535,23 +1844,65 @@ window.METFS_ENGINE = (function () {
       PRESSURE: new Float32Array(n)
     };
 
-    const R = fc.rows, C = fc.cols;
-    // Precompute sea-level reduced T and Td at coarse model points
-    const tSlPts = new Float32Array(R * C);
-    const tdSlPts = new Float32Array(R * C);
-    const uPts = new Float32Array(R * C);
-    const vPts = new Float32Array(R * C);
-    for (let k = 0; k < R * C; k++) {
+    const R = fc.rows, C = fc.cols, nPts = R * C;
+    const dtNow = Math.abs(h - fc.nowRefHour);
+    const wNow = dtNow <= 12 ? Math.exp(-dtNow / 6.0) : 0;
+
+    const tRawPts = new Float32Array(nPts);
+    const tSlPts = new Float32Array(nPts);
+    const tdSlPts = new Float32Array(nPts);
+    const uPts = new Float32Array(nPts);
+    const vPts = new Float32Array(nPts);
+    const lapseLowPts = new Float32Array(nPts);
+    const lapseMidPts = new Float32Array(nPts);
+    const t925Pts = new Float32Array(nPts), rh925Pts = new Float32Array(nPts), gh925Pts = new Float32Array(nPts);
+    const t850Pts = new Float32Array(nPts), rh850Pts = new Float32Array(nPts), gh850Pts = new Float32Array(nPts);
+    const t700Pts = new Float32Array(nPts), rh700Pts = new Float32Array(nPts), gh700Pts = new Float32Array(nPts);
+    const t500Pts = new Float32Array(nPts), kIdxPts = new Float32Array(nPts), ttPts = new Float32Array(nPts), sh06Pts = new Float32Array(nPts);
+    const snPts = new Float32Array(nPts);
+
+    for (let k = 0; k < nPts; k++) {
       const hr = fc.points[k].hourly;
       const el = fc.elevs[k] || 0;
-      const t = hr.temperature_2m[h] ?? 10;
-      const td = hr.dew_point_2m[h] ?? (t - 4);
+      const bT = wNow * (fc.biasT ? fc.biasT[k] : 0);
+      const bTd = wNow * (fc.biasTd ? fc.biasTd[k] : 0);
+      const t = (hr.temperature_2m[h] ?? 10) + bT;
+      const td = Math.min(t, (hr.dew_point_2m[h] ?? (t - 4)) + bTd);
       const w = hr.wind_speed_10m[h] ?? 5;
       const wd = ((hr.wind_direction_10m[h] ?? 0) * Math.PI) / 180;
-      tSlPts[k] = t + 0.0065 * el;
+      const u10 = -w * Math.sin(wd), v10 = -w * Math.cos(wd);
+
+      const t925 = hr.temperature_925hPa?.[h] ?? (t - 4.5);
+      const rh925 = hr.relative_humidity_925hPa?.[h] ?? 75;
+      const gh925 = hr.geopotential_height_925hPa?.[h] ?? 780;
+      const t850 = hr.temperature_850hPa?.[h] ?? (t - 8.5);
+      const rh850 = hr.relative_humidity_850hPa?.[h] ?? 75;
+      const gh850 = hr.geopotential_height_850hPa?.[h] ?? 1460;
+      const t700 = hr.temperature_700hPa?.[h] ?? (t - 17.5);
+      const rh700 = hr.relative_humidity_700hPa?.[h] ?? 65;
+      const gh700 = hr.geopotential_height_700hPa?.[h] ?? 3000;
+      const t500 = hr.temperature_500hPa?.[h] ?? (t - 33.0);
+      const w500 = (hr.wind_speed_500hPa?.[h] ?? 30) / 3.6;
+      const wd500 = ((hr.wind_direction_500hPa?.[h] ?? 260) * Math.PI) / 180;
+      const u500 = -w500 * Math.sin(wd500), v500 = -w500 * Math.cos(wd500);
+
+      const lLow = Math.max(-0.0096, Math.min(-0.0032, (t850 - t925) / Math.max(450, gh850 - gh925)));
+      const lMid = Math.max(-0.0098, Math.min(-0.0035, (t700 - t850) / Math.max(800, gh700 - gh850)));
+      const td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
+
+      tRawPts[k] = t;
+      tSlPts[k] = t - lLow * el;
       tdSlPts[k] = td + 0.0020 * el;
-      uPts[k] = -w * Math.sin(wd);
-      vPts[k] = -w * Math.cos(wd);
+      uPts[k] = u10; vPts[k] = v10;
+      lapseLowPts[k] = lLow; lapseMidPts[k] = lMid;
+      t925Pts[k] = t925; rh925Pts[k] = rh925; gh925Pts[k] = gh925;
+      t850Pts[k] = t850; rh850Pts[k] = rh850; gh850Pts[k] = gh850;
+      t700Pts[k] = t700; rh700Pts[k] = rh700; gh700Pts[k] = gh700;
+      t500Pts[k] = t500;
+      kIdxPts[k] = (t850 - t500) + td850 - (t700 - td700);
+      ttPts[k] = (t850 - t500) + (td850 - t500);
+      sh06Pts[k] = Math.hypot(u500 - u10 / 3.6, v500 - v10 / 3.6);
+      snPts[k] = fc.snowAccum ? fc.snowAccum[k][h] : 0;
     }
 
     function sampleArr(arr, fy, fx) {
@@ -1579,17 +1930,36 @@ window.METFS_ENGINE = (function () {
         const fx = (i / (nx - 1)) * (C - 1);
         const idx = j * nx + i;
         const el = sampleArr(fc.elevs, fy, fx);
+        const tRaw = sampleArr(tRawPts, fy, fx);
         const tSl = sampleArr(tSlPts, fy, fx);
         const tdSl = sampleArr(tdSlPts, fy, fx);
         const u = sampleArr(uPts, fy, fx);
         const v = sampleArr(vPts, fy, fx);
         const precip = sampleCoarse('precipitation', fy, fx);
         const cape = sampleCoarse('cape', fy, fx);
+        const kIdx = sampleArr(kIdxPts, fy, fx);
+        const tt = sampleArr(ttPts, fy, fx);
 
         g.ELEV[idx] = el;
+        g.T_RAW[idx] = tRaw;
         g.T_SL[idx] = tSl;
         g.TD_SL[idx] = tdSl;
-        g.TEMPERATURE[idx] = tSl - 0.0065 * el;
+        g.LAPSE_LOW[idx] = sampleArr(lapseLowPts, fy, fx);
+        g.LAPSE_MID[idx] = sampleArr(lapseMidPts, fy, fx);
+        g.T925[idx] = sampleArr(t925Pts, fy, fx);
+        g.RH925[idx] = sampleArr(rh925Pts, fy, fx);
+        g.GH925[idx] = sampleArr(gh925Pts, fy, fx);
+        g.T850[idx] = sampleArr(t850Pts, fy, fx);
+        g.RH850[idx] = sampleArr(rh850Pts, fy, fx);
+        g.GH850[idx] = sampleArr(gh850Pts, fy, fx);
+        g.T700[idx] = sampleArr(t700Pts, fy, fx);
+        g.RH700[idx] = sampleArr(rh700Pts, fy, fx);
+        g.GH700[idx] = sampleArr(gh700Pts, fy, fx);
+        g.T500[idx] = sampleArr(t500Pts, fy, fx);
+        g.K_INDEX[idx] = kIdx;
+        g.TOTAL_TOTALS[idx] = tt;
+        g.SHEAR_06[idx] = sampleArr(sh06Pts, fy, fx);
+        g.TEMPERATURE[idx] = tRaw;
         g.DEWPOINT[idx] = tdSl - 0.0020 * el;
         g.HUMIDITY[idx] = sampleCoarse('relative_humidity_2m', fy, fx);
         g.CLOUD_COVER[idx] = sampleCoarse('cloud_cover', fy, fx);
@@ -1601,9 +1971,10 @@ window.METFS_ENGINE = (function () {
         g.WIND_SPEED[idx] = Math.hypot(u, v);
         g.WIND_GUST[idx] = sampleCoarse('wind_gusts_10m', fy, fx);
         g.PRECIPITATION[idx] = precip;
-        g.SNOW_ACCUM[idx] = sampleCoarse('snow_depth', fy, fx) * 100;
+        g.SNOW_ACCUM[idx] = sampleArr(snPts, fy, fx);
         g.CAPE[idx] = cape;
-        g.LIGHTNING[idx] = (cape > 350 && precip > 0.5) ? Math.min(8, (cape / 1200) * (precip / 4)) : 0;
+        g.LIGHTNING[idx] = ((cape > 320 || (kIdx >= 31 && tt >= 50)) && precip > 0.4)
+          ? Math.min(8, (Math.max(cape, 400) / 1100) * (precip / 3.5)) : 0;
         g.FOG[idx] = sampleCoarse('visibility', fy, fx) || 24000;
         const mslp = sampleCoarse('pressure_msl', fy, fx) || 1015;
         g.MSLP[idx] = mslp;
@@ -1672,40 +2043,102 @@ window.METFS_ENGINE = (function () {
     };
   }
 
-  async function fetchLocationForecastTable(lat, lon, locationName) {
+  async function fetchLocationForecastTable(lat, lon, locationName, elevOverrideM = null) {
     const vars = [
       'temperature_2m', 'apparent_temperature', 'dew_point_2m', 'relative_humidity_2m',
       'cloud_cover', 'wind_speed_10m', 'wind_direction_10m', 'precipitation',
-      'snowfall', 'snow_depth', 'weather_code', 'visibility', 'cape'
+      'snowfall', 'weather_code', 'visibility', 'cape', 'pressure_msl',
+      'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
+      'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
+      'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
+      'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa'
     ].join(',');
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&forecast_days=7&timezone=UTC&timeformat=unixtime`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('Konum tablosu indirilemedi');
+    if (!res.ok) throw new Error('UKMO 10 km konum tablosu indirilemedi');
     const json = await res.json();
     const h = json.hourly;
+    const ukElev = json.elevation || 0;
+    const demElev = elevOverrideM != null ? elevOverrideM : (await sampleElevationM(lat, lon) ?? ukElev);
+    const dz = demElev - ukElev;
     const rows = [];
+    let swe = 0, rho = 165;
+
     for (let i = 0; i < h.time.length; i++) {
-      const tC = h.temperature_2m[i] ?? 0;
-      const rh = h.relative_humidity_2m[i] ?? 60;
-      const twC = calcWetBulb(tC, rh);
-      const pMm = h.precipitation[i] ?? 0;
+      if (h.temperature_2m[i] == null) break;
+      const tRaw = h.temperature_2m[i];
+      const tdRaw = h.dew_point_2m[i] ?? calcDewpoint(tRaw, h.relative_humidity_2m[i] ?? 65);
+      const t925 = h.temperature_925hPa?.[i] ?? (tRaw - 4.5);
+      const t850 = h.temperature_850hPa?.[i] ?? (tRaw - 8.5);
+      const t700 = h.temperature_700hPa?.[i] ?? (tRaw - 17.5);
+      const t500 = h.temperature_500hPa?.[i] ?? (tRaw - 33.0);
+      const gh925 = h.geopotential_height_925hPa?.[i] ?? 780;
+      const gh850 = h.geopotential_height_850hPa?.[i] ?? 1460;
+      const lLow = Math.max(-0.0096, Math.min(-0.0032, (t850 - t925) / Math.max(450, gh850 - gh925)));
+      const tC = tRaw + lLow * dz;
+      const tdC = Math.min(tC, tdRaw - 0.0020 * dz);
+      const rh = calcRh(tC, tdC);
+      const mslp = h.pressure_msl?.[i] ?? 1015;
+      const pSurf = mslp * Math.pow(Math.max(0.1, 1 - (0.0065 * demElev) / Math.max(220, tC + 273.15 + 0.0065 * demElev)), 5.25588);
+      const twC = Math.max(tdC, Math.min(tC, calcWetBulb(tC, rh) - Math.max(0, tC - tdC) * Math.max(0, 1 - pSurf / 1013.25) * 0.22));
+      const wKmh = (h.wind_speed_10m[i] ?? 0) * Math.max(0.75, Math.min(1.5, 1 + dz * 0.00055));
+      const pMm = (h.precipitation[i] ?? 0) * Math.max(0.7, Math.min(1.55, 1 + Math.max(0, dz) / 1800));
       const cape = h.cape[i] ?? 0;
-      const pCode = calcPrecipType(pMm, tC, twC, h.weather_code[i], cape);
+
+      const rh850 = h.relative_humidity_850hPa?.[i] ?? 75;
+      const rh700 = h.relative_humidity_700hPa?.[i] ?? 65;
+      const td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
+      const kIdx = (t850 - t500) + td850 - (t700 - td700);
+      const tt = (t850 - t500) + (td850 - t500);
+      const Spt = f => {
+        switch (f) {
+          case 'T_RAW': return tRaw; case 'K_INDEX': return kIdx; case 'TOTAL_TOTALS': return tt;
+          case 'SHEAR_06': return (h.wind_speed_500hPa?.[i] ?? 25) / 3.6;
+          case 'T925': return t925; case 'RH925': return h.relative_humidity_925hPa?.[i] ?? 75; case 'GH925': return gh925;
+          case 'T850': return t850; case 'RH850': return rh850; case 'GH850': return gh850;
+          case 'T700': return t700; case 'RH700': return rh700; case 'GH700': return h.geopotential_height_700hPa?.[i] ?? 3000;
+          case 'T500': return t500;
+          default: return 0;
+        }
+      };
+      const pCode = evalUkmoPrecipType1cm(pMm, tC, tdC, rh, twC, demElev, pSurf, 0, cape, Spt);
+
+      // Kuchera SLR 1h snowfall + Anderson/Hock cumulative snowpack
+      const slr = Math.max(6.0, Math.min(20.0, 10.5 - twC * 0.75));
+      let snow1hCm = 0, newSwe = 0;
+      if (pCode === PrecipTypeCode.SNOW) {
+        newSwe = pMm; snow1hCm = pMm * (slr / 10);
+      } else if (pCode === PrecipTypeCode.SLEET_MIX || pCode === PrecipTypeCode.GRAUPEL) {
+        const mf = Math.max(0.15, Math.min(0.65, (1.6 - twC) / 2.2));
+        newSwe = pMm * mf; snow1hCm = newSwe * 0.7;
+      }
+      const rainMm = Math.max(0, pMm - newSwe);
+      const cldFrac = (h.cloud_cover[i] ?? 50) * 0.01;
+      const topSwe = swe + newSwe;
+      if (topSwe > 0.01) {
+        const newRho = Math.max(50, Math.min(220, 1000 / slr));
+        rho = Math.min(420, ((swe * rho + newSwe * newRho) / topSwe) * 1.004);
+        const clearSky = Math.max(0.25, 1 - 0.75 * cldFrac * cldFrac * cldFrac);
+        const meltT = (tC > 0.35 && twC > -0.15) ? (0.075 + 0.065 * clearSky) * (tC - 0.25) : 0;
+        const meltR = tC > 0.35 ? 0.0125 * rainMm * tC : 0;
+        swe = Math.max(0, topSwe - meltT - meltR);
+      } else { swe = 0; }
+      const snowAccumCm = swe > 0.01 ? (swe / rho) * 100 : 0;
+
       rows.push({
         hour: i, validEpochSec: h.time[i],
-        tempC: tC, feelsLikeC: h.apparent_temperature[i] ?? tC,
-        dewpointC: h.dew_point_2m[i] ?? calcDewpoint(tC, rh),
-        humidityPct: rh, cloudTotalPct: Math.round(h.cloud_cover[i] ?? 0),
-        windSpeedKmh: h.wind_speed_10m[i] ?? 0, windDirDeg: h.wind_direction_10m[i] ?? 0,
+        tempC: tC, feelsLikeC: calcFeelsLike(tC, rh, wKmh),
+        dewpointC: tdC, humidityPct: rh, cloudTotalPct: Math.round(h.cloud_cover[i] ?? 0),
+        windSpeedKmh: wKmh, windDirDeg: h.wind_direction_10m[i] ?? 0,
         precipMm: pMm, precipTypeCode: pCode, precipTypeLabel: PrecipTypeCode.labelTr(pCode),
-        snow1hCm: h.snowfall[i] ?? 0, snowAccumCm: (h.snow_depth[i] ?? 0) * 100,
-        lightningFlKm2H: (cape > 350 && pMm > 0.5) ? Math.min(8, (cape / 1200) * (pMm / 4)) : 0,
-        visibilityM: h.visibility[i] ?? 24000, radarDbz: precipToDbz(pMm)
+        snow1hCm, snowAccumCm,
+        lightningFlKm2H: ((cape > 320 || (kIdx >= 31 && tt >= 50)) && pMm > 0.4) ? Math.min(8, (Math.max(cape, 400) / 1100) * (pMm / 3.5)) : 0,
+        visibilityM: h.visibility[i] ?? 24000, radarDbz: simulateRadarDbz(pMm, pCode, twC, cape)
       });
     }
     return {
       locationName: locationName || resolvePlace(lat, lon),
-      lat, lon, elevationM: Math.round(json.elevation || 0),
+      lat, lon, elevationM: Math.round(demElev),
       initEpochSec: h.time[0], rows
     };
   }
@@ -1779,10 +2212,20 @@ window.METFS_ENGINE = (function () {
     for (const p of SKEWT_LEVELS) {
       vars.push(`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `wind_speed_${p}hPa`, `wind_direction_${p}hPa`, `geopotential_height_${p}hPa`);
     }
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&forecast_days=7&timezone=UTC&timeformat=unixtime`;
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
     const res = await fetch(url);
-    if (!res.ok) throw new Error('Skew-T profili indirilemedi');
-    return await res.json();
+    if (!res.ok) throw new Error('UKMO 10 km Skew-T profili indirilemedi');
+    const json = await res.json();
+    // Trim trailing null hours beyond UKMO 169h deterministic horizon
+    const tArr = json.hourly?.temperature_2m || [];
+    let validLen = 0;
+    for (let i = 0; i < tArr.length; i++) if (tArr[i] != null) validLen = i + 1;
+    if (validLen > 0 && validLen < json.hourly.time.length) {
+      for (const k of Object.keys(json.hourly)) {
+        if (Array.isArray(json.hourly[k])) json.hourly[k] = json.hourly[k].slice(0, validLen);
+      }
+    }
+    return json;
   }
 
   function computeSkewTSounding(profileJson, hourIdx, elevOverrideM) {
