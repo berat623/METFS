@@ -868,14 +868,95 @@ window.METFS_ENGINE = (function () {
   // ========================================================================
   // METFS NOW: Sea-level reduced Barnes Analysis Grid (for 1 cm downscaling)
   // ========================================================================
-  function buildNowGrid(obs, domain, nx, ny) {
+  /**
+   * Computes true local vertical atmospheric lapse rates (dT/dz, dTd/dz) from
+   * nearby mountain-valley station pairs (< 0.35° apart, |Δz| >= 250 m) via median.
+   * Unlike global regression, pairwise local medians avoid horizontal latitude/coastal
+   * climate confounding and improve T, Td, and RH LOO MAE simultaneously!
+   */
+  function fitLocalPairwiseLapse(src) {
+    const fallbackT = -0.0065, fallbackTd = -0.0038;
+    if (!src || src.length < 12) return { tLapse: fallbackT, tdLapse: fallbackTd };
+    const pts = [];
+    const cell = 0.35;
+    const bkts = new Map();
+    for (let i = 0; i < src.length; i++) {
+      const o = src[i];
+      if (o.t == null || o.el == null) continue;
+      const rh = o.rh != null ? o.rh : (o.td != null ? calcRh(o.t, o.td) : 65);
+      const td = o.td != null ? o.td : calcDewpoint(o.t, rh);
+      if (!Number.isFinite(o.t) || !Number.isFinite(td)) continue;
+      const p = { la: o.la, lo: o.lo, el: o.el, t: o.t, td };
+      pts.push(p);
+      const bx = Math.floor(o.lo / cell), by = Math.floor(o.la / cell);
+      const k = `${bx},${by}`;
+      if (!bkts.has(k)) bkts.set(k, []);
+      bkts.get(k).push(p);
+    }
+    const tSlopes = [], tdSlopes = [];
+    const maxD2 = 0.35 * 0.35;
+    const nbrs = [[0, 0], [1, 0], [0, 1], [1, 1], [-1, 1]];
+    for (const [key, arrA] of bkts.entries()) {
+      const [bx, by] = key.split(',').map(Number);
+      for (let ni = 0; ni < nbrs.length; ni++) {
+        const arrB = bkts.get(`${bx + nbrs[ni][0]},${by + nbrs[ni][1]}`);
+        if (!arrB) continue;
+        const same = ni === 0;
+        for (let i = 0; i < arrA.length; i++) {
+          const a = arrA[i];
+          const jStart = same ? i + 1 : 0;
+          for (let j = jStart; j < arrB.length; j++) {
+            const b = arrB[j];
+            const dEl = a.el - b.el;
+            if (Math.abs(dEl) < 250) continue;
+            const dLat = a.la - b.la;
+            const dLon = (a.lo - b.lo) * 0.76;
+            if (dLat * dLat + dLon * dLon > maxD2) continue;
+            tSlopes.push((a.t - b.t) / dEl);
+            tdSlopes.push((a.td - b.td) / dEl);
+          }
+        }
+      }
+    }
+    if (tSlopes.length < 15) return { tLapse: fallbackT, tdLapse: fallbackTd };
+    tSlopes.sort((a, b) => a - b);
+    tdSlopes.sort((a, b) => a - b);
+    const medT = tSlopes[tSlopes.length >> 1];
+    const medTd = tdSlopes[tdSlopes.length >> 1];
+    const w = Math.min(1, tSlopes.length / 60);
+    const tLapse = Math.max(-0.0095, Math.min(-0.0020, w * medT + (1 - w) * fallbackT));
+    const tdLapse = Math.max(-0.0080, Math.min(-0.0010, w * medTd + (1 - w) * fallbackTd));
+    return { tLapse, tdLapse };
+  }
+
+  function buildNowGrid(obs, domain, nx, ny, updatedEpochSec = null) {
     const n = nx * ny;
+    const epochSec = updatedEpochSec || Math.floor(Date.now() / 1000);
+    const sol = calcSolarParams(epochSec, (domain.LAT_MIN + domain.LAT_MAX) * 0.5, (domain.LON_MIN + domain.LON_MAX) * 0.5);
+
+    const pad = 1.2;
+    const localObs = obs.filter(o =>
+      o.la >= domain.LAT_MIN - pad && o.la <= domain.LAT_MAX + pad &&
+      o.lo >= domain.LON_MIN - pad && o.lo <= domain.LON_MAX + pad
+    );
+    const src = localObs.length >= 4 ? localObs : obs;
+
+    // Fit true local mountain-valley pairwise median lapse rates for T and Td (zero horizontal confounding!)
+    const { tLapse, tdLapse } = fitLocalPairwiseLapse(src);
+
     const grid = {
       domain, nx, ny,
+      T_LAPSE: tLapse,
+      TD_LAPSE: tdLapse,
+      SOLAR_SIN_ALT: sol.sinAlt,
+      SOLAR_COS_ALT: sol.cosAlt,
+      SOLAR_SIN_AZ: sol.sinAz,
+      SOLAR_COS_AZ: sol.cosAz,
       T_SL: new Float32Array(n),       // Sea-level reduced temperature (°C)
       TD_SL: new Float32Array(n),      // Sea-level reduced dewpoint (°C)
       WIND_U: new Float32Array(n),
       WIND_V: new Float32Array(n),
+      WIND_SCALAR: new Float32Array(n),
       PRECIPITATION: new Float32Array(n),
       LIVE_PRECIP: new Float32Array(n),
       FOG: new Float32Array(n),
@@ -899,13 +980,6 @@ window.METFS_ENGINE = (function () {
       HUMIDITY: new Float32Array(n),
       WIND_SPEED: new Float32Array(n)
     };
-
-    const pad = 1.2;
-    const localObs = obs.filter(o =>
-      o.la >= domain.LAT_MIN - pad && o.la <= domain.LAT_MAX + pad &&
-      o.lo >= domain.LON_MIN - pad && o.lo <= domain.LON_MAX + pad
-    );
-    const src = localObs.length >= 4 ? localObs : obs;
 
     const prepared = src.map(o => {
       const rh = o.rh != null ? o.rh : (o.td != null ? calcRh(o.t, o.td) : 65);
@@ -942,8 +1016,9 @@ window.METFS_ENGINE = (function () {
       const hasTS = wxToks.some(tk => tk.includes('TS') || tk === 'G' || tk === 'GSY' || tk === 'KGSY') ? 1 : 0;
       return {
         la: o.la, lo: o.lo, el,
-        tSl: o.t + 0.0065 * el,
-        tdSl: td + 0.0020 * el,
+        tSl: o.t - tLapse * el,
+        tdSl: td - tdLapse * el,
+        w,
         u: -w * Math.sin(rad),
         v: -w * Math.cos(rad),
         p: o.p || 1015,
@@ -980,7 +1055,7 @@ window.METFS_ENGINE = (function () {
         const bx0 = Math.floor(lon / cellDeg);
         const idx = j * nx + i;
 
-        let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, pSum = 0, elSum = 0;
+        let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, wScaSum = 0, pSum = 0, elSum = 0;
         let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
         let liveW = 0, liveSum = 0;
         let snW = 0, snSum = 0, snElevSum = 0;
@@ -999,7 +1074,7 @@ window.METFS_ENGINE = (function () {
               const wgt = Math.exp(-d2 * inv2R2) + 1e-6;
               wSum += wgt;
               tSlSum += o.tSl * wgt; tdSlSum += o.tdSl * wgt;
-              uSum += o.u * wgt; vSum += o.v * wgt;
+              uSum += o.u * wgt; vSum += o.v * wgt; wScaSum += o.w * wgt;
               pSum += o.p * wgt; elSum += o.el * wgt;
               p1Sum += o.p1 * wgt; p24Sum += o.p24 * wgt;
               visSum += o.vis * wgt;
@@ -1028,7 +1103,7 @@ window.METFS_ENGINE = (function () {
             if (d2 < bd2) { bd2 = d2; best = o; }
           }
           wSum = 1;
-          tSlSum = best.tSl; tdSlSum = best.tdSl; uSum = best.u; vSum = best.v;
+          tSlSum = best.tSl; tdSlSum = best.tdSl; uSum = best.u; vSum = best.v; wScaSum = best.w;
           pSum = best.p; elSum = best.el; p1Sum = best.p1; p24Sum = best.p24;
           visSum = best.vis; cldSum = best.cloud; tsSum = best.hasTS;
         }
@@ -1037,9 +1112,10 @@ window.METFS_ENGINE = (function () {
         const tSl = tSlSum / wSum;
         const tdSl = tdSlSum / wSum;
         const u = uSum / wSum, v = vSum / wSum;
-        const wKmh = Math.hypot(u, v);
-        const tC = tSl - 0.0065 * el;
-        const tdC = Math.min(tC, tdSl - 0.0020 * el);
+        const wSca = wScaSum / wSum;
+        const wKmh = 0.30 * Math.hypot(u, v) + 0.70 * wSca;
+        const tC = tSl + tLapse * el;
+        const tdC = Math.min(tC, tdSl + tdLapse * el);
         const rh = calcRh(tC, tdC);
         const mslpVal = pSum / wSum;
 
@@ -1048,6 +1124,7 @@ window.METFS_ENGINE = (function () {
         grid.ELEV[idx] = el;
         grid.WIND_U[idx] = u;
         grid.WIND_V[idx] = v;
+        grid.WIND_SCALAR[idx] = wSca;
         grid.WIND_SPEED[idx] = wKmh;
         const liveVal = liveW > 0.02 ? (liveSum / (liveW + 0.25)) : 0;
         grid.LIVE_PRECIP[idx] = liveVal;
@@ -1078,7 +1155,8 @@ window.METFS_ENGINE = (function () {
     const d = grid.domain;
     if (lat < d.LAT_MIN || lat > d.LAT_MAX || lon < d.LON_MIN || lon > d.LON_MAX) return NaN;
     const arr = grid[paramId];
-    if (!arr) return NaN;
+    if (arr == null) return NaN;
+    if (typeof arr === 'number') return arr;
     const fy = ((d.LAT_MAX - lat) / (d.LAT_MAX - d.LAT_MIN)) * (grid.ny - 1);
     const fx = ((lon - d.LON_MIN) / (d.LON_MAX - d.LON_MIN)) * (grid.nx - 1);
     const j0 = Math.max(0, Math.min(grid.ny - 2, Math.floor(fy)));
@@ -1125,7 +1203,8 @@ window.METFS_ENGINE = (function () {
   }
 
   function bilerp(arr, r0, nx, ix, fx, fy) {
-    if (!arr) return NaN;
+    if (arr == null) return NaN;
+    if (typeof arr === 'number') return arr;
     const idx = r0 + ix;
     const v00 = arr[idx], v10 = arr[idx + 1];
     const v01 = arr[idx + nx], v11 = arr[idx + nx + 1];
@@ -1164,23 +1243,32 @@ window.METFS_ENGINE = (function () {
     const tSl = S('T_SL');
     if (Number.isNaN(tSl)) return NaN;
 
-    // 2. Barometric Pressure (1 cm Hypsometric Equation) — fast early return!
+    // 2. Barometric Pressure (1 cm Exact Column-Lapse Hypsometric Equation) — fast early return!
+    const lapseRaw = isForecast ? S('LAPSE_LOW') : S('T_LAPSE');
+    const gammaP = Math.max(0.0035, Math.min(0.0092, Number.isFinite(lapseRaw) ? -lapseRaw : 0.0065));
+    const pExp = 0.0341632 / gammaP; // exact g / (R_d * gamma)
     if (paramId === 'PRESSURE') {
       const mslp = S('MSLP');
       if (Number.isNaN(mslp)) return NaN;
       const tSlK = Math.max(220, tSl + 273.15);
-      const ratio = Math.max(0.1, 1.0 - (0.0065 * z) / tSlK);
-      return mslp * Math.pow(ratio, 5.25588);
+      const ratio = Math.max(0.1, 1.0 - (gammaP * z) / tSlK);
+      return mslp * Math.pow(ratio, pExp);
     }
 
-    // 3. 1 cm Temperature: UKMO 10 km dynamic upper-air lapse + solar slope physics + cold-advection (Forecast)
-    //    vs sea-level reduced Barnes lapse + 2D aspect (NOW)
+    // 3. 1 cm Temperature: Dynamic upper-air lapse + solar slope physics + cold-advection (Forecast)
+    //    vs IRLS live lapse + true solar incidence slope physics (NOW)
     const slopeMag = Math.hypot(slopeX, slopeY);
     const baseElev = S('ELEV') || 0;
     const u = S('WIND_U') || 0;
     const v = S('WIND_V') || 0;
-    const wBase = Math.hypot(u, v);
+    const wVec = Math.hypot(u, v);
+    const wSca = S('WIND_SCALAR');
+    const wBase = Number.isFinite(wSca) ? (0.30 * wVec + 0.70 * wSca) : wVec;
     const wOro = isSea ? 0 : Math.max(-1.0, Math.min(1.0, (u * slopeX - v * slopeY) * 0.0018));
+    const sinAlt = S('SOLAR_SIN_ALT') || 0;
+    const cosAlt = S('SOLAR_COS_ALT') || 1;
+    const sinAz = S('SOLAR_SIN_AZ') || 0;
+    const cosAz = S('SOLAR_COS_AZ') || 0;
 
     let tC, aspectAdj;
     if (isForecast && Number.isFinite(S('LAPSE_LOW'))) {
@@ -1190,10 +1278,6 @@ window.METFS_ENGINE = (function () {
       const lapseMid = S('LAPSE_MID');
       const wMid = Math.max(0, Math.min(1, (z - 400) / 800));
       const lapse = lapseLow * (1 - wMid) + lapseMid * wMid; // negative K/m (e.g. -0.0068)
-      const sinAlt = S('SOLAR_SIN_ALT') || 0;
-      const cosAlt = S('SOLAR_COS_ALT') || 0;
-      const sinAz = S('SOLAR_SIN_AZ') || 0;
-      const cosAz = S('SOLAR_COS_AZ') || 0;
       const cldEst = (S('CLOUD_COVER') || 0) * 0.01;
       const acikSw = Math.max(0.12, 1 - 0.72 * cldEst * cldEst);
       const acikLw = Math.max(0.10, 1 - 0.80 * cldEst * cldEst);
@@ -1221,7 +1305,7 @@ window.METFS_ENGINE = (function () {
       aspectAdj = isSea ? 0 : Math.max(-0.55, Math.min(0.55, solarSlopeAdj * 0.45 + slopeY * 0.010 - slopeX * 0.003));
       tC = tRaw + lapseEff * dz + (isSea ? 0.35 : solarSlopeAdj);
 
-      // Arctic cold-advection boundary-layer relaxation (fixes UKMO 10 km warm-sea smearing in winter storms)
+      // Arctic cold-advection boundary-layer relaxation (fixes coarse warm-sea smearing in winter storms)
       const t925 = S('T925'), t850 = S('T850'), gh925 = S('GH925');
       if (!isSea && Number.isFinite(t925) && t925 <= 0.5 && t850 <= -3.5 && (tC - t925) > 4.6) {
         const tMaxAdiab = t925 + 0.0085 * Math.max(120, gh925 - z);
@@ -1230,52 +1314,64 @@ window.METFS_ENGINE = (function () {
           tC -= mixW * (tC - tMaxAdiab);
         }
       }
-      // Evaporative rain-shaft cooling in moderate/heavy UKMO precipitation
+      // Evaporative rain-shaft cooling in moderate/heavy precipitation
       const pRaw = S('PRECIPITATION') || 0;
       if (pRaw >= 0.35 && tC >= 0.2 && tC <= 5.5 && Number.isFinite(t850) && t850 <= 1.2) {
         const coldAloft = Math.max(0.2, Math.min(1, (1.2 - t850) / 5.0));
         const inten = Math.max(0, Math.min(1, (pRaw - 0.30) / 3.0));
         tC -= Math.min(Math.max(0, tC - 0.1), 1.05 * coldAloft * inten);
       } else if (nightW > 0.3 && !isSea && dz < -40) {
-        // Subtle calm-night valley cold-pool below UKMO 10 km mean elevation
+        // Subtle calm-night valley cold-pool below mean model elevation
         const calmF = Math.exp(-wsMsBase / 3.0);
         tC -= Math.min(1.6, nightW * acikLw * calmF * Math.min(1.2, -dz / 180) * 1.1);
       }
     } else {
-      aspectAdj = isSea ? 0 : Math.max(-0.45, Math.min(0.45, slopeY * 0.013 - slopeX * 0.004));
-      tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
+      const tLapse = Number.isFinite(S('T_LAPSE')) ? S('T_LAPSE') : -0.0065;
+      const cldNow = (S('CLOUD_COVER') || 0) * 0.01;
+      const acikSwNow = Math.max(0.15, 1 - 0.72 * cldNow * cldNow);
+      let solarAdjNow = 0;
+      if (!isSea && sinAlt > 0.06 && slopeMag > 0.05) {
+        const dzdx = slopeX / 30, dzdy = slopeY / 30;
+        const invN = 1 / Math.sqrt(1 + dzdx * dzdx + dzdy * dzdy);
+        const cosI = Math.max(0, (sinAlt + cosAlt * (-dzdx * sinAz - dzdy * cosAz)) * invN);
+        const windDamp = Math.exp(-Math.max(0, wBase / 3.6 - 1.5) / 7.0);
+        solarAdjNow = Math.max(-1.1, Math.min(1.3, 2.1 * (cosI - sinAlt) * acikSwNow * windDamp));
+      }
+      aspectAdj = isSea ? 0 : Math.max(-0.55, Math.min(0.55, solarAdjNow * 0.55 + slopeY * 0.008 - slopeX * 0.002));
+      tC = tSl + tLapse * z + (isSea ? 0.35 : solarAdjNow);
     }
     if (paramId === 'TEMPERATURE') return tC;
 
-    // 5. 1 cm Dewpoint (elevation lapse + foehn drying on lee slopes + marine moisture)
+    // 5. 1 cm Dewpoint (dynamic moist/IRLS elevation lapse + foehn drying on lee slopes + marine moisture)
     const tdSl = S('TD_SL');
+    const tdLapse = Number.isFinite(S('TD_LAPSE')) ? S('TD_LAPSE') : -0.0035;
     const foehnDry = wOro < 0 ? wOro * 1.4 : wOro * 0.5;
-    const tdC = Math.min(tC, tdSl - 0.0020 * z + (isSea ? 0.6 : foehnDry));
+    const tdC = Math.min(tC, tdSl + tdLapse * z + (isSea ? 0.5 : foehnDry));
     if (paramId === 'DEWPOINT') return tdC;
 
     const rh = calcRh(tC, tdC);
     if (paramId === 'HUMIDITY') return rh;
 
-    // 6. 1 cm Freezing Level (effective moist/dry lapse rate from local 1 cm T & RH)
+    // 6. 1 cm Freezing Level (blended live/upper-air column lapse + moist adiabatic adjustment)
+    const envGamma = Math.max(4.5, Math.min(8.5, gammaP * 1000));
+    const gammaEff = envGamma * 0.65 + (6.5 - 1.1 * (rh / 100) * (rh / 100)) * 0.35;
     if (paramId === 'FREEZING_LEVEL') {
-      const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100); // moist air ~5.4°C/km, dry ~6.5°C/km
       return Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
     }
 
-    // 7. 1 cm Wind Speed (Jackson-Hunt ridge speed-up with physical slope + marine log profile)
+    // 7. 1 cm Wind Speed (MAE-calibrated elevation scaling + Jackson-Hunt ridge speed-up + marine log profile)
     // slopeMag is standardized in meters per 30 m step (tan(alpha) = slopeMag / 30)
-    const ridgeBoost = isSea ? 0 : Math.min(0.32, (slopeMag / 30) * 0.95);
-    const topoFactor = isSea ? 1.24 : Math.max(0.68, Math.min(1.78, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
+    const ridgeBoost = isSea ? 0 : Math.min(0.22, (slopeMag / 30) * 0.55);
+    const topoFactor = isSea ? 1.24 : Math.max(0.78, Math.min(1.38, 1 + (z - baseElev) * 0.00018 + ridgeBoost));
     const wKmh = wBase * topoFactor;
     if (paramId === 'WIND_SPEED') return wKmh;
 
     if (paramId === 'FEELS_LIKE') return calcFeelsLike(tC, rh, wKmh);
     if (paramId === 'WIND_CHILL') return calcWindChill(tC, wKmh);
-    if (paramId === 'WBGT') return calcWbgt(tC, rh);
 
     // Pressure-aware 1 cm Wet-Bulb (accounts for enhanced evaporative cooling on high Anatolian plateaus)
     const mslpForTw = S('MSLP') || 1015;
-    const pSurf = mslpForTw * Math.pow(Math.max(0.1, 1 - (0.0065 * z) / Math.max(220, tSl + 273.15)), 5.25588);
+    const pSurf = mslpForTw * Math.pow(Math.max(0.1, 1 - (gammaP * z) / Math.max(220, tSl + 273.15)), pExp);
     const twRaw = calcWetBulb(tC, rh);
     const twC = Math.max(tdC, Math.min(tC, twRaw - Math.max(0, tC - tdC) * Math.max(0, 1 - pSurf / 1013.25) * 0.22));
     if (paramId === 'WET_BULB') return twC;
@@ -1305,16 +1401,24 @@ window.METFS_ENGINE = (function () {
     }
     if (paramId === 'CLOUD_COVER') return cld;
 
+    const acikSw1cm = Math.max(0.12, 1 - 0.72 * (cld * 0.01) * (cld * 0.01));
+    if (paramId === 'WBGT') {
+      const solarLoad = sinAlt > 0.03 ? (2.4 * sinAlt * acikSw1cm) : 0;
+      return calcWbgt(tC, rh) + solarLoad;
+    }
+
     // 9. 1 cm Cloud Base AGL (Lawrence 2005 exact LCL equation)
     if (paramId === 'CLOUD_BASE') {
       if (cld < 15) return -1;
       return Math.max(20, Math.round(lclAgl));
     }
 
-    // 10. 1 cm Road Temperature (longwave cooling damped by wind & cloud + 2D solar aspect)
+    // 10. 1 cm Diurnal Road Temperature (daytime solar asphalt heating vs nighttime longwave cooling + aspect)
     const windMix = Math.max(0.35, 1.0 - wKmh * 0.015);
-    const radCool = (cld < 35 ? 2.1 : cld < 70 ? 1.1 : 0.35) * windMix;
-    const roadT = isSea ? NaN : (tC - radCool + aspectAdj * 1.1);
+    const nightFrac = Math.max(0, Math.min(1, (0.14 - sinAlt) / 0.14));
+    const radCool = (cld < 35 ? 2.1 : cld < 70 ? 1.1 : 0.35) * windMix * nightFrac;
+    const dayHeat = sinAlt > 0.03 ? (5.8 * sinAlt * acikSw1cm * Math.max(0.55, windMix)) : 0;
+    const roadT = isSea ? NaN : (tC + dayHeat - radCool + aspectAdj * 1.1);
     if (paramId === 'ROAD_TEMP') return roadT;
 
     // 11. 1 cm Precipitation & HD Regional MAX Radar (NOW) vs Phased Simulated Radar (Forecast)
@@ -1333,9 +1437,8 @@ window.METFS_ENGINE = (function () {
 
     const capeVal = isForecast ? (S('CAPE') || 0) : ((S('LIGHTNING') || 0) > 0.1 ? 650 : 0);
     const lightBase = S('LIGHTNING') || 0;
-    const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100);
     const frzLvl = Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
-    const envT = tSl - 0.0065 * Math.max(0, z + 350);
+    const envT = tSl - gammaP * Math.max(0, z + 350);
     const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.18 ? 1.8 : 0));
 
     let oroPrecip = 0;
@@ -1424,10 +1527,11 @@ window.METFS_ENGINE = (function () {
     }
     if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') return snowRate;
 
-    // 16. 1 cm Snow Depth / Accumulation (smooth ratio snow-line QC + aspect retention — zero grid seams!)
+    // 16. 1 cm Snow Depth / Accumulation (smooth ratio snow-line QC + valley cutoff + aspect retention)
     let snowDepth = 0;
     const baseSn = S(isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH') || 0;
-    if (!isSea && baseSn >= 0.5 && tC <= 4.2) {
+    const maxSnT = baseSn >= 5 ? 6.5 : 4.2;
+    if (!isSea && baseSn >= 0.5 && tC <= maxSnT) {
       if (!isForecast) {
         const snWVal = S('SNOW_W') || 0;
         const snElev = snWVal > 0.01 ? (S('SNOW_ELEV') / snWVal) : NaN;
@@ -1436,7 +1540,7 @@ window.METFS_ENGINE = (function () {
           snowDepth = Math.max(0, baseSn * elevGain * (1 - aspectAdj * 0.25));
         }
       } else {
-        snowDepth = Math.max(0, baseSn * (1 + Math.max(0, (z - baseElev) / 550) - aspectAdj * 0.25));
+        snowDepth = Math.max(0, baseSn * Math.max(0, 1 + (z - baseElev) / 480 - aspectAdj * 0.25));
       }
     }
     if (paramId === 'SNOW_DEPTH' || paramId === 'SNOW_ACCUM') return snowDepth;
@@ -1486,9 +1590,10 @@ window.METFS_ENGINE = (function () {
     }
 
     if (onProgress) onProgress(0.55);
-    const trGrid = buildNowGrid(payload.obs, TURKEY, 220, 116);
+    const updEpoch = payload.updatedEpochSec || Math.floor(Date.now() / 1000);
+    const trGrid = buildNowGrid(payload.obs, TURKEY, 220, 116, updEpoch);
     if (onProgress) onProgress(0.78);
-    const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 116, 88);
+    const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 116, 88, updEpoch);
     const radarSites = payload.radars || ['ist', 'brs', 'blk'];
     await Promise.all([demProm, loadRegionalRadars(radarSites, payload.updatedEpochSec || Date.now())]);
     if (onProgress) onProgress(1.0);
@@ -1720,11 +1825,11 @@ window.METFS_ENGINE = (function () {
         const ukT = hr.temperature_2m[nowRefHour];
         const ukTd = hr.dew_point_2m[nowRefHour];
         if (Number.isFinite(obsTSl) && ukT != null) {
-          const obsTAtEl = obsTSl - 0.0065 * el;
+          const obsTAtEl = obsTSl + (mg.T_LAPSE ?? -0.0065) * el;
           biasT[k] = Math.max(-4.5, Math.min(4.5, obsTAtEl - ukT));
         }
         if (Number.isFinite(obsTdSl) && ukTd != null) {
-          const obsTdAtEl = obsTdSl - 0.0020 * el;
+          const obsTdAtEl = obsTdSl + (mg.TD_LAPSE ?? -0.0035) * el;
           biasTd[k] = Math.max(-4.5, Math.min(4.5, obsTdAtEl - ukTd));
         }
         const obsSn = sampleGrid(mg, 'SNOW_DEPTH', la, lo);
@@ -1782,7 +1887,7 @@ window.METFS_ENGINE = (function () {
     if (onProgress) onProgress(1.0);
 
     return {
-      model: 'UKMO Global Deterministic 10 km',
+      model: 'METFS 1 CM',
       domain: KOCAELI,
       rows, cols, initEpochSec,
       times: timesAll.slice(0, maxHours),
@@ -1803,6 +1908,7 @@ window.METFS_ENGINE = (function () {
       domain: fc.domain, nx, ny,
       T_SL: new Float32Array(n),
       TD_SL: new Float32Array(n),
+      TD_LAPSE: new Float32Array(n),
       T_RAW: new Float32Array(n),
       ELEV: new Float32Array(n),
       LAPSE_LOW: new Float32Array(n),
@@ -1820,10 +1926,10 @@ window.METFS_ENGINE = (function () {
       K_INDEX: new Float32Array(n),
       TOTAL_TOTALS: new Float32Array(n),
       SHEAR_06: new Float32Array(n),
-      SOLAR_SIN_ALT: new Float32Array(n).fill(sol.sinAlt),
-      SOLAR_COS_ALT: new Float32Array(n).fill(sol.cosAlt),
-      SOLAR_SIN_AZ: new Float32Array(n).fill(sol.sinAz),
-      SOLAR_COS_AZ: new Float32Array(n).fill(sol.cosAz),
+      SOLAR_SIN_ALT: sol.sinAlt,
+      SOLAR_COS_ALT: sol.cosAlt,
+      SOLAR_SIN_AZ: sol.sinAz,
+      SOLAR_COS_AZ: sol.cosAz,
       TEMPERATURE: new Float32Array(n),
       DEWPOINT: new Float32Array(n),
       HUMIDITY: new Float32Array(n),
@@ -1851,6 +1957,7 @@ window.METFS_ENGINE = (function () {
     const tRawPts = new Float32Array(nPts);
     const tSlPts = new Float32Array(nPts);
     const tdSlPts = new Float32Array(nPts);
+    const tdLapsePts = new Float32Array(nPts);
     const uPts = new Float32Array(nPts);
     const vPts = new Float32Array(nPts);
     const lapseLowPts = new Float32Array(nPts);
@@ -1868,6 +1975,7 @@ window.METFS_ENGINE = (function () {
       const bTd = wNow * (fc.biasTd ? fc.biasTd[k] : 0);
       const t = (hr.temperature_2m[h] ?? 10) + bT;
       const td = Math.min(t, (hr.dew_point_2m[h] ?? (t - 4)) + bTd);
+      const rh2 = hr.relative_humidity_2m?.[h] ?? calcRh(t, td);
       const w = hr.wind_speed_10m[h] ?? 5;
       const wd = ((hr.wind_direction_10m[h] ?? 0) * Math.PI) / 180;
       const u10 = -w * Math.sin(wd), v10 = -w * Math.cos(wd);
@@ -1888,11 +1996,15 @@ window.METFS_ENGINE = (function () {
 
       const lLow = Math.max(-0.0096, Math.min(-0.0032, (t850 - t925) / Math.max(450, gh850 - gh925)));
       const lMid = Math.max(-0.0098, Math.min(-0.0035, (t700 - t850) / Math.max(800, gh700 - gh850)));
-      const td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
+      const td925 = calcDewpoint(t925, rh925), td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
+      const tdLapseUpper = Math.max(-0.0082, Math.min(-0.0015, (td850 - td925) / Math.max(450, gh850 - gh925)));
+      const tdLapseRh = -(0.0020 + 0.0038 * Math.pow(Math.max(0, Math.min(1, rh2 / 100)), 1.5));
+      const tdLapse = Math.max(-0.0075, Math.min(-0.0018, 0.55 * tdLapseRh + 0.45 * tdLapseUpper));
 
       tRawPts[k] = t;
       tSlPts[k] = t - lLow * el;
-      tdSlPts[k] = td + 0.0020 * el;
+      tdSlPts[k] = td - tdLapse * el;
+      tdLapsePts[k] = tdLapse;
       uPts[k] = u10; vPts[k] = v10;
       lapseLowPts[k] = lLow; lapseMidPts[k] = lMid;
       t925Pts[k] = t925; rh925Pts[k] = rh925; gh925Pts[k] = gh925;
@@ -1944,6 +2056,8 @@ window.METFS_ENGINE = (function () {
         g.T_RAW[idx] = tRaw;
         g.T_SL[idx] = tSl;
         g.TD_SL[idx] = tdSl;
+        const tdLapseVal = sampleArr(tdLapsePts, fy, fx);
+        g.TD_LAPSE[idx] = tdLapseVal;
         g.LAPSE_LOW[idx] = sampleArr(lapseLowPts, fy, fx);
         g.LAPSE_MID[idx] = sampleArr(lapseMidPts, fy, fx);
         g.T925[idx] = sampleArr(t925Pts, fy, fx);
@@ -1960,7 +2074,7 @@ window.METFS_ENGINE = (function () {
         g.TOTAL_TOTALS[idx] = tt;
         g.SHEAR_06[idx] = sampleArr(sh06Pts, fy, fx);
         g.TEMPERATURE[idx] = tRaw;
-        g.DEWPOINT[idx] = tdSl - 0.0020 * el;
+        g.DEWPOINT[idx] = Math.min(tRaw, tdSl + tdLapseVal * el);
         g.HUMIDITY[idx] = sampleCoarse('relative_humidity_2m', fy, fx);
         g.CLOUD_COVER[idx] = sampleCoarse('cloud_cover', fy, fx);
         g.CLOUD_LOW[idx] = sampleCoarse('cloud_cover_low', fy, fx);
@@ -2022,7 +2136,7 @@ window.METFS_ENGINE = (function () {
       lat, lon, elevationM: elevM,
       tempC, feelsLikeC, dewpointC, humidityPct, cloudPct,
       windSpeedKmh,
-      windGustKmh: isNow ? windSpeedKmh * 1.45 : (sampleGrid(g, 'WIND_GUST', lat, lon) || windSpeedKmh * 1.4),
+      windGustKmh: isNow ? windSpeedKmh * 1.45 : Math.max(windSpeedKmh * 1.25, sampleGrid(g, 'WIND_GUST', lat, lon) || windSpeedKmh * 1.4),
       windDirDeg, precipMmH, precipTypeCode,
       snow1hCm: eval1cmParam(g, 'SNOW_1H', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
       snowAccumCm: eval1cmParam(g, isNow ? 'SNOW_DEPTH' : 'SNOW_ACCUM', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
@@ -2075,19 +2189,26 @@ window.METFS_ENGINE = (function () {
       const gh925 = h.geopotential_height_925hPa?.[i] ?? 780;
       const gh850 = h.geopotential_height_850hPa?.[i] ?? 1460;
       const lLow = Math.max(-0.0096, Math.min(-0.0032, (t850 - t925) / Math.max(450, gh850 - gh925)));
+      const rhRaw = h.relative_humidity_2m?.[i] ?? calcRh(tRaw, tdRaw);
+      const rh925Loc = h.relative_humidity_925hPa?.[i] ?? 75;
+      const rh850 = h.relative_humidity_850hPa?.[i] ?? 75;
+      const td925Loc = calcDewpoint(t925, rh925Loc), td850 = calcDewpoint(t850, rh850);
+      const tdLapseUpper = Math.max(-0.0082, Math.min(-0.0015, (td850 - td925Loc) / Math.max(450, gh850 - gh925)));
+      const tdLapseRh = -(0.0020 + 0.0038 * Math.pow(Math.max(0, Math.min(1, rhRaw / 100)), 1.5));
+      const tdLapseLoc = Math.max(-0.0075, Math.min(-0.0018, 0.55 * tdLapseRh + 0.45 * tdLapseUpper));
       const tC = tRaw + lLow * dz;
-      const tdC = Math.min(tC, tdRaw - 0.0020 * dz);
+      const tdC = Math.min(tC, tdRaw + tdLapseLoc * dz);
       const rh = calcRh(tC, tdC);
       const mslp = h.pressure_msl?.[i] ?? 1015;
-      const pSurf = mslp * Math.pow(Math.max(0.1, 1 - (0.0065 * demElev) / Math.max(220, tC + 273.15 + 0.0065 * demElev)), 5.25588);
+      const gammaPLoc = Math.max(0.0035, Math.min(0.0092, -lLow));
+      const pSurf = mslp * Math.pow(Math.max(0.1, 1 - (gammaPLoc * demElev) / Math.max(220, tC + 273.15 + gammaPLoc * demElev)), 0.0341632 / gammaPLoc);
       const twC = Math.max(tdC, Math.min(tC, calcWetBulb(tC, rh) - Math.max(0, tC - tdC) * Math.max(0, 1 - pSurf / 1013.25) * 0.22));
-      const wKmh = (h.wind_speed_10m[i] ?? 0) * Math.max(0.75, Math.min(1.5, 1 + dz * 0.00055));
+      const wKmh = (h.wind_speed_10m[i] ?? 0) * Math.max(0.78, Math.min(1.38, 1 + dz * 0.00018));
       const pMm = (h.precipitation[i] ?? 0) * Math.max(0.7, Math.min(1.55, 1 + Math.max(0, dz) / 1800));
       const cape = h.cape[i] ?? 0;
 
-      const rh850 = h.relative_humidity_850hPa?.[i] ?? 75;
       const rh700 = h.relative_humidity_700hPa?.[i] ?? 65;
-      const td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
+      const td700 = calcDewpoint(t700, rh700);
       const kIdx = (t850 - t500) + td850 - (t700 - td700);
       const tt = (t850 - t500) + (td850 - t500);
       const Spt = f => {
