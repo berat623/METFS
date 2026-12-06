@@ -30,16 +30,16 @@ MGM_HEADERS = {
 }
 
 
-def http_get(url, headers=None, timeout=12):
+def http_get(url, headers=None, timeout=20):
     req = urllib.request.Request(url, headers=headers or {"User-Agent": UA})
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except Exception:
-            if attempt == 1:
+            if attempt == 2:
                 return None
-            time.sleep(0.4)
+            time.sleep(0.7 * (attempt + 1))
     return None
 
 
@@ -83,7 +83,7 @@ def load_mgm_meta():
 
 def fetch_mgm_plate(plate):
     url = f"https://servis.mgm.gov.tr/web/sondurumlar/ilTumSondurum?ilPlaka={plate}"
-    raw = http_get(url, headers=MGM_HEADERS, timeout=14)
+    raw = http_get(url, headers=MGM_HEADERS, timeout=20)
     if not raw:
         return []
     try:
@@ -95,7 +95,7 @@ def fetch_mgm_plate(plate):
 def collect_mgm(meta):
     obs = []
     seen = set()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
         futs = [ex.submit(fetch_mgm_plate, p) for p in range(1, 82)]
         for fut in concurrent.futures.as_completed(futs):
             rows = fut.result() or []
@@ -234,12 +234,15 @@ def collect_metar():
 
 def fetch_regional_radar(site):
     url = f"https://www.mgm.gov.tr/FTPDATA/uzal/radar/{site}/{site}max15.jpg"
-    raw = http_get(url, headers=MGM_HEADERS, timeout=14)
+    out_path = os.path.join(RADAR_DIR, f"{site}max15.jpg")
+    raw = http_get(url, headers=MGM_HEADERS, timeout=20)
     # 2876 byte placeholder resimlerini ele; gerçek 880x720 MAX radar > 25 KB olur
     if raw and len(raw) > 25000 and raw[:2] == b"\xff\xd8":
-        out_path = os.path.join(RADAR_DIR, f"{site}max15.jpg")
         with open(out_path, "wb") as f:
             f.write(raw)
+        return site
+    # Geçici zaman aşımında mevcut güncel disk radarını koru (radar kaybını önler)
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 25000:
         return site
     return None
 
@@ -254,7 +257,7 @@ def collect_regional_radars():
         except Exception:
             pass
     active = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         futs = [ex.submit(fetch_regional_radar, s) for s in RADAR_SITES]
         for fut in concurrent.futures.as_completed(futs):
             res = fut.result()
