@@ -57,6 +57,7 @@
     ensData: null,
     ensPrecipMode: 'hourly',
     ensSelectedMember: 'ALL',
+    ensHoveredCurve: null,
     ensHoverIdx: -1,
     ensMeta: null
   };
@@ -736,6 +737,8 @@
   }
   // ---- Interactive 20-Member METFS 1 CM Ensemble Screen ----
   const ensCanvas = document.getElementById('ens-canvas');
+  const ensCanvasWrap = document.getElementById('ens-canvas-wrap');
+  const ensTooltip = document.getElementById('ens-tooltip');
   const ensHoverBar = document.getElementById('ens-hover-bar');
   const ensSummaryEl = document.getElementById('ens-summary');
   const ensMemberChipsEl = document.getElementById('ens-member-chips');
@@ -753,8 +756,10 @@
     document.getElementById('ens-title').textContent = `ENSEMBLE · ${loc.locationName}`;
     document.getElementById('ens-subtitle').textContent = `METFS 1 CM ENS (P01–P20) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
     ensHoverBar.textContent = '20 üyeli METFS 1 CM Ensemble senaryoları hesaplanıyor...';
+    if (ensTooltip) ensTooltip.classList.add('hidden');
     ensSummaryEl.innerHTML = '';
     state.ensHoverIdx = -1;
+    state.ensHoveredCurve = null;
     state.ensSelectedMember = 'ALL';
 
     try {
@@ -767,7 +772,7 @@
       state.ensData = Engine.buildMetfsEnsemble20(tbl);
       renderEnsembleSummaryAndChips();
       renderEnsembleUI();
-      ensHoverBar.textContent = 'Saatlik 20-üye değerlerini görmek için grafik üzerinde gezinin veya dokunun.';
+      ensHoverBar.textContent = 'Tüm P01–P20 senaryolarının değerlerini görmek için grafik üzerinde gezinin veya dokunun.';
     } catch (e) {
       ensHoverBar.textContent = 'Ensemble hesaplanamadı: ' + (e.message || e);
     }
@@ -831,7 +836,13 @@
         state.ensSelectedMember = btn.dataset.mid;
         ensMemberChipsEl.querySelectorAll('[data-mid]').forEach(b => b.classList.toggle('selected', b === btn));
         renderEnsembleUI();
-        if (state.ensHoverIdx >= 0) updateEnsembleHoverText(state.ensHoverIdx);
+        if (state.ensHoverIdx >= 0) {
+          updateEnsembleHoverText(state.ensHoverIdx);
+          if (ensTooltip && !ensTooltip.classList.contains('hidden')) {
+            const rect = ensCanvas.getBoundingClientRect();
+            renderEnsembleTooltip(state.ensHoverIdx, ensLastClientX - rect.left, ensLastClientY - rect.top);
+          }
+        }
       };
     });
   }
@@ -842,6 +853,7 @@
       isDark: state.isDarkAppTheme,
       precipMode: state.ensPrecipMode,
       selectedMember: state.ensSelectedMember,
+      hoveredMember: state.ensHoveredCurve,
       hoverIdx: state.ensHoverIdx
     });
   }
@@ -854,9 +866,12 @@
     const pUnit = isCum ? 'mm (toplam)' : 'mm/s';
     const pMeanVal = isCum ? st.pCumMean[idx] : st.pMean[idx];
     const pCtrlVal = isCum ? ens.control.precipCumMm[idx] : ens.control.precipMm[idx];
+    const activeId = (state.ensHoveredCurve && state.ensHoveredCurve.startsWith('P'))
+      ? state.ensHoveredCurve
+      : (state.ensSelectedMember.startsWith('P') ? state.ensSelectedMember : null);
     let extra = '';
-    if (state.ensSelectedMember.startsWith('P')) {
-      const mem = ens.members.find(m => m.id === state.ensSelectedMember);
+    if (activeId) {
+      const mem = ens.members.find(m => m.id === activeId);
       if (mem) {
         const mp = isCum ? mem.precipCumMm[idx] : mem.precipMm[idx];
         extra = ` • ${mem.id}: ${mem.tempC[idx].toFixed(1)}°C / ${mp.toFixed(1)} mm`;
@@ -866,23 +881,151 @@
       `${R.formatTurkishTime(ens.times[idx])} • Ort: ${st.tMean[idx].toFixed(1)}°C (${st.tMin[idx].toFixed(1)}..${st.tMax[idx].toFixed(1)}°, ±${st.tSpread[idx].toFixed(1)}°) • Kontrol: ${ens.control.tempC[idx].toFixed(1)}°C • Yağış Ort: ${pMeanVal.toFixed(1)} ${pUnit} (Knt: ${pCtrlVal.toFixed(1)}) • Yağış Olas.: %${Math.round(st.popPct[idx])} • Kar Olas.: %${Math.round(st.snowProbPct[idx])}${extra}`;
   }
 
-  function handleEnsembleHover(clientX) {
-    if (!state.ensMeta || !state.ensData) return;
+  function renderEnsembleTooltip(idx, relX, relY) {
+    const ens = state.ensData;
+    const meta = state.ensMeta;
+    if (!ensTooltip || !ensCanvasWrap || !ens || !meta || idx < 0 || idx >= ens.hours) return;
+    const st = ens.stats;
+    const isCum = state.ensPrecipMode === 'cum';
+    const pUnit = isCum ? 'mm' : 'mm/s';
+    const pMeanVal = isCum ? st.pCumMean[idx] : st.pMean[idx];
+    const pCtrlVal = isCum ? ens.control.precipCumMm[idx] : ens.control.precipMm[idx];
+    const activeCurve = state.ensHoveredCurve || state.ensSelectedMember;
+    const hrOff = Math.round((ens.times[idx] - ens.times[0]) / 3600);
+
+    const cellsHtml = ens.members.map(m => {
+      const mp = isCum ? m.precipCumMm[idx] : m.precipMm[idx];
+      const hasSnow = m.snow1hCm[idx] >= 0.05;
+      const isAct = activeCurve === m.id ? 'is-active' : '';
+      return `
+        <div class="ens-tt-item ${isAct}">
+          <div class="ens-tt-row1">
+            <span class="ens-tt-id"><i class="ens-tt-dot" style="background:${m.color};"></i>${m.id}</span>
+            <span>${m.tempC[idx].toFixed(1)}°</span>
+          </div>
+          <div class="ens-tt-row2">${mp.toFixed(1)} ${pUnit}${hasSnow ? ' ❄' : ''}</div>
+        </div>
+      `;
+    }).join('');
+
+    ensTooltip.innerHTML = `
+      <div class="ens-tt-head">
+        <span class="ens-tt-time">${R.formatTurkishTime(ens.times[idx])} (+${hrOff}s)</span>
+        <span class="ens-tt-probs">Yağış %${Math.round(st.popPct[idx])} · Kar %${Math.round(st.snowProbPct[idx])}</span>
+      </div>
+      <div class="ens-tt-summary">
+        <span><i class="ens-tt-dot" style="background:#EF4444;"></i>Ort: <strong>${st.tMean[idx].toFixed(1)}°</strong> / ${pMeanVal.toFixed(1)} ${pUnit}</span>
+        <span><i class="ens-tt-dot" style="background:#F59E0B;"></i>Knt: <strong>${ens.control.tempC[idx].toFixed(1)}°</strong> / ${pCtrlVal.toFixed(1)} ${pUnit}</span>
+        <span>Yayılım: ${st.tMin[idx].toFixed(1)}..${st.tMax[idx].toFixed(1)}° (±${st.tSpread[idx].toFixed(1)}°)</span>
+      </div>
+      <div class="ens-tt-grid">${cellsHtml}</div>
+    `;
+    ensTooltip.classList.remove('hidden');
+
+    const wrapW = ensCanvasWrap.clientWidth || meta.W || 800;
+    const wrapH = ensCanvasWrap.clientHeight || meta.H || 530;
+    const ttW = ensTooltip.offsetWidth || 380;
+    const ttH = ensTooltip.offsetHeight || 220;
+    const crossX = meta.padL + (idx / Math.max(1, meta.N - 1)) * meta.plotW;
+
+    let leftPx, topPx;
+    if (wrapW < 540) {
+      leftPx = Math.max(6, Math.round((wrapW - ttW) * 0.5));
+      // Place in opposite vertical panel from user's touch point so crosshair & touched curve remain clear
+      topPx = relY < (meta.padT + meta.topH + meta.gap * 0.5)
+        ? Math.max(6, Math.min(wrapH - ttH - 6, meta.botY + 6))
+        : Math.max(6, meta.padT + 4);
+    } else {
+      const rightSpace = wrapW - crossX - 16;
+      leftPx = rightSpace >= ttW ? (crossX + 14) : (crossX - ttW - 14);
+      leftPx = Math.max(6, Math.min(wrapW - ttW - 6, leftPx));
+      topPx = Math.max(6, Math.min(wrapH - ttH - 6, Math.round(relY - ttH * 0.35)));
+    }
+    ensTooltip.style.left = `${Math.round(leftPx)}px`;
+    ensTooltip.style.top = `${Math.round(topPx)}px`;
+  }
+
+  let ensHoverRaf = false;
+  let ensLastClientX = 0, ensLastClientY = 0;
+
+  function applyEnsembleHover() {
+    ensHoverRaf = false;
+    const meta = state.ensMeta;
+    const ens = state.ensData;
+    if (!meta || !ens) return;
     const rect = ensCanvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const { padL, plotW, N } = state.ensMeta;
+    const x = ensLastClientX - rect.left;
+    const y = ensLastClientY - rect.top;
+    const { padL, plotW, padT, topH, botY, botH, N, tLo, tHi, pHi } = meta;
     const frac = Math.max(0, Math.min(1, (x - padL) / Math.max(1, plotW)));
     const idx = Math.round(frac * (N - 1));
-    if (idx !== state.ensHoverIdx) {
-      state.ensHoverIdx = idx;
+
+    // Find closest scenario curve near cursor vertically for instant spaghetti identification
+    let nearCurve = null;
+    let bestDist = 16;
+    const isCum = state.ensPrecipMode === 'cum';
+    if (y >= padT - 6 && y <= padT + topH + 6) {
+      const yT = v => padT + (1 - (v - tLo) / (tHi - tLo)) * topH;
+      const dMean = Math.abs(y - yT(ens.stats.tMean[idx]));
+      const dCtrl = Math.abs(y - yT(ens.control.tempC[idx]));
+      if (dMean < bestDist) { bestDist = dMean; nearCurve = 'MEAN'; }
+      if (dCtrl < bestDist) { bestDist = dCtrl; nearCurve = 'CTRL'; }
+      for (let m = 0; m < ens.members.length; m++) {
+        const mem = ens.members[m];
+        const d = Math.abs(y - yT(mem.tempC[idx]));
+        if (d < bestDist) { bestDist = d; nearCurve = mem.id; }
+      }
+    } else if (y >= botY - 6 && y <= botY + botH + 6) {
+      const yP = v => botY + (1 - Math.max(0, v) / pHi) * botH;
+      const dMean = Math.abs(y - yP((isCum ? ens.stats.pCumMean : ens.stats.pMean)[idx]));
+      const dCtrl = Math.abs(y - yP((isCum ? ens.control.precipCumMm : ens.control.precipMm)[idx]));
+      if (dMean < bestDist) { bestDist = dMean; nearCurve = 'MEAN'; }
+      if (dCtrl < bestDist) { bestDist = dCtrl; nearCurve = 'CTRL'; }
+      for (let m = 0; m < ens.members.length; m++) {
+        const mem = ens.members[m];
+        const d = Math.abs(y - yP((isCum ? mem.precipCumMm : mem.precipMm)[idx]));
+        if (d < bestDist) { bestDist = d; nearCurve = mem.id; }
+      }
+    }
+
+    const needRedraw = (idx !== state.ensHoverIdx) || (nearCurve !== state.ensHoveredCurve);
+    state.ensHoverIdx = idx;
+    state.ensHoveredCurve = nearCurve;
+    if (needRedraw) {
       updateEnsembleHoverText(idx);
       renderEnsembleUI();
     }
+    renderEnsembleTooltip(idx, x, y);
   }
+
+  function handleEnsembleHover(clientX, clientY) {
+    ensLastClientX = clientX;
+    ensLastClientY = clientY;
+    if (!ensHoverRaf) {
+      ensHoverRaf = true;
+      requestAnimationFrame(applyEnsembleHover);
+    }
+  }
+
+  function clearEnsembleHover() {
+    if (ensTooltip) ensTooltip.classList.add('hidden');
+    if (state.ensHoverIdx !== -1 || state.ensHoveredCurve !== null) {
+      state.ensHoverIdx = -1;
+      state.ensHoveredCurve = null;
+      renderEnsembleUI();
+    }
+  }
+
   if (ensCanvas) {
-    ensCanvas.addEventListener('mousemove', e => handleEnsembleHover(e.clientX));
-    ensCanvas.addEventListener('touchstart', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX); }, { passive: true });
-    ensCanvas.addEventListener('touchmove', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX); }, { passive: true });
+    ensCanvas.addEventListener('mousemove', e => handleEnsembleHover(e.clientX, e.clientY));
+    ensCanvas.addEventListener('mouseleave', clearEnsembleHover);
+    ensCanvas.addEventListener('touchstart', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+    ensCanvas.addEventListener('touchmove', e => { if (e.touches[0]) handleEnsembleHover(e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  }
+  if (ensHoverBar) {
+    ensHoverBar.addEventListener('click', () => {
+      if (ensTooltip && !ensTooltip.classList.contains('hidden')) ensTooltip.classList.add('hidden');
+    });
   }
   if (ensPrecipTabs) {
     ensPrecipTabs.querySelectorAll('[data-pmode]').forEach(btn => {
@@ -890,12 +1033,21 @@
         state.ensPrecipMode = btn.dataset.pmode;
         ensPrecipTabs.querySelectorAll('[data-pmode]').forEach(b => b.classList.toggle('selected', b === btn));
         renderEnsembleUI();
-        if (state.ensHoverIdx >= 0) updateEnsembleHoverText(state.ensHoverIdx);
+        if (state.ensHoverIdx >= 0) {
+          updateEnsembleHoverText(state.ensHoverIdx);
+          if (ensTooltip && !ensTooltip.classList.contains('hidden')) {
+            const rect = ensCanvas.getBoundingClientRect();
+            renderEnsembleTooltip(state.ensHoverIdx, ensLastClientX - rect.left, ensLastClientY - rect.top);
+          }
+        }
       };
     });
   }
   const ensBackBtn = document.getElementById('ens-back-btn');
-  if (ensBackBtn) ensBackBtn.onclick = () => document.getElementById('ensemble-screen').classList.add('hidden');
+  if (ensBackBtn) ensBackBtn.onclick = () => {
+    clearEnsembleHover();
+    document.getElementById('ensemble-screen').classList.add('hidden');
+  };
   const ensThemeBtn = document.getElementById('ens-theme-btn');
   if (ensThemeBtn) ensThemeBtn.onclick = toggleTheme;
   const ensExportBtn = document.getElementById('ens-export-btn');

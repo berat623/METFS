@@ -1651,201 +1651,6 @@ input[type="checkbox"].m3-switch:checked::after {
   body.point-open .hover-readout {
     display: none !important;
   }
-}
-
-@media (max-width: 600px) {
-  .legend-card:not(.is-categorical) {
-    left: 8px;
-    padding: 6px;
-  }
-}
-
-/* ==========================================================================
-   METFS 1 CM 20-MEMBER ENSEMBLE METEOGRAM UI
-   ========================================================================== */
-.point-actions {
-  gap: 6px;
-}
-.point-actions .detail-btn {
-  padding: 9px 8px;
-  font-size: 12.5px;
-  gap: 5px;
-}
-.detail-btn.ensemble-btn {
-  background: linear-gradient(135deg, #0D9488, #059669);
-  color: #FFFFFF;
-}
-.detail-btn.ensemble-btn:hover {
-  filter: brightness(1.08);
-}
-
-.ens-body {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px 14px 28px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 1260px;
-  width: 100%;
-  margin: 0 auto;
-}
-
-.ens-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 8px;
-}
-.ens-kpi {
-  background: var(--tbl-card);
-  border: 1px solid var(--tbl-border);
-  border-radius: 14px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ens-kpi-lbl {
-  font-size: 11px;
-  color: var(--tbl-text-muted);
-  font-weight: 500;
-}
-.ens-kpi-val {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--tbl-text-primary);
-}
-.ens-kpi-sub {
-  font-size: 11px;
-  color: var(--tbl-text-muted);
-}
-
-.ens-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ens-mode-tabs {
-  display: inline-flex;
-  background: var(--tbl-card);
-  border: 1px solid var(--tbl-border);
-  border-radius: 12px;
-  padding: 3px;
-  gap: 3px;
-}
-.ens-tab {
-  border: none;
-  background: transparent;
-  color: var(--tbl-text-muted);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 9px;
-  cursor: pointer;
-}
-.ens-tab.selected {
-  background: var(--primary);
-  color: var(--on-primary);
-}
-.ens-legend-inline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--tbl-text-muted);
-}
-.ens-legend-inline span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.ens-legend-inline i {
-  display: inline-block;
-  width: 14px;
-  border-radius: 2px;
-}
-
-.ens-canvas-card {
-  background: var(--tbl-card);
-  border: 1px solid var(--tbl-border);
-  border-radius: 16px;
-  padding: 10px 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.ens-hover-bar {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tbl-text-primary);
-  background: var(--surface-variant);
-  border-radius: 10px;
-  padding: 7px 11px;
-  line-height: 1.4;
-}
-#ens-canvas {
-  width: 100%;
-  height: 490px;
-  display: block;
-  touch-action: pan-y;
-  cursor: crosshair;
-}
-
-.ens-member-section {
-  background: var(--tbl-card);
-  border: 1px solid var(--tbl-border);
-  border-radius: 14px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.ens-member-head {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--tbl-text-muted);
-}
-.ens-member-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-.ens-mchip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 9px;
-  border: 1px solid var(--tbl-border);
-  background: transparent;
-  color: var(--tbl-text-primary);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.ens-mchip.selected {
-  background: var(--primary);
-  color: var(--on-primary);
-  border-color: var(--primary);
-}
-.ens-mchip-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-@media (max-width: 768px) {
-  .ens-body { padding: 8px 10px 24px; gap: 9px; }
-  #ens-canvas { height: 420px; }
-  .ens-hover-bar { font-size: 11px; padding: 6px 9px; }
-  .point-actions .detail-btn { font-size: 11.5px; padding: 8px 6px; }
-  .point-actions .detail-btn .material-symbols-rounded { font-size: 16px; }
-}
   .legend-grad-row {
     height: 114px;
   }
@@ -1903,4 +1708,318 @@ input[type="checkbox"].m3-switch:checked::after {
   .skewt-idx-val {
     font-size: 12.5px;
   }
+}
+
+@media (max-width: 600px) {
+  .legend-card:not(.is-categorical) {
+    left: 8px;
+    padding: 6px;
+  }
+}
+
+/* ==========================================================================
+   METFS 1 CM 20-MEMBER ENSEMBLE METEOGRAM UI
+   ========================================================================== */
+.point-actions {
+  gap: 6px;
+}
+.point-actions .detail-btn {
+  padding: 9px 8px;
+  font-size: 12.5px;
+  gap: 5px;
+}
+.detail-btn.ensemble-btn {
+  background: linear-gradient(135deg, #0D9488, #059669);
+  color: #FFFFFF;
+}
+.detail-btn.ensemble-btn:hover {
+  filter: brightness(1.08);
+}
+
+.ens-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1260px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.ens-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.ens-kpi {
+  background: var(--tbl-card-bg);
+  border: 1px solid var(--tbl-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ens-kpi-lbl {
+  font-size: 11px;
+  color: var(--tbl-text-secondary);
+  font-weight: 500;
+}
+.ens-kpi-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--tbl-text-primary);
+}
+.ens-kpi-sub {
+  font-size: 11px;
+  color: var(--tbl-text-secondary);
+}
+
+.ens-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ens-mode-tabs {
+  display: inline-flex;
+  background: var(--tbl-card-bg);
+  border: 1px solid var(--tbl-border);
+  border-radius: 12px;
+  padding: 3px;
+  gap: 3px;
+}
+.ens-tab {
+  border: none;
+  background: transparent;
+  color: var(--tbl-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.ens-tab.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.ens-legend-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tbl-text-secondary);
+}
+.ens-legend-inline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.ens-legend-inline i {
+  display: inline-block;
+  width: 14px;
+  border-radius: 2px;
+}
+
+.ens-canvas-card {
+  background: var(--tbl-card-bg);
+  border: 1px solid var(--tbl-border);
+  border-radius: 16px;
+  padding: 10px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ens-hover-bar {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tbl-text-primary);
+  background: var(--tbl-day-banner-bg);
+  border: 1px solid var(--tbl-border);
+  border-radius: 10px;
+  padding: 7px 11px;
+  line-height: 1.45;
+}
+.ens-canvas-wrap {
+  position: relative;
+  width: 100%;
+  overflow: visible;
+}
+#ens-canvas {
+  width: 100%;
+  height: 530px;
+  display: block;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+/* Wetterzentrale-style interactive multi-scenario floating tooltip */
+.ens-tooltip {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 30;
+  pointer-events: none;
+  width: 392px;
+  max-width: calc(100% - 12px);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--tbl-border);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.22);
+  padding: 8px 10px;
+  color: var(--tbl-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+html.dark-theme .ens-tooltip {
+  background: rgba(15, 23, 38, 0.94);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.ens-tt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--tbl-border);
+  margin-bottom: 5px;
+}
+.ens-tt-time {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tbl-text-primary);
+  white-space: nowrap;
+}
+.ens-tt-probs {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--primary);
+  background: var(--tbl-day-banner-bg);
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.ens-tt-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 10.5px;
+  font-weight: 600;
+  margin-bottom: 6px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--tbl-header-bg);
+  border: 1px solid var(--tbl-border);
+}
+.ens-tt-summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.ens-tt-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px 4px;
+}
+.ens-tt-item {
+  display: flex;
+  flex-direction: column;
+  padding: 3px 5px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--tbl-header-bg);
+  line-height: 1.25;
+}
+.ens-tt-item.is-active {
+  border-color: var(--primary);
+  background: var(--tbl-day-banner-bg);
+}
+.ens-tt-row1 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.ens-tt-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ens-tt-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.ens-tt-row2 {
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--tbl-text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ens-member-section {
+  background: var(--tbl-card-bg);
+  border: 1px solid var(--tbl-border);
+  border-radius: 14px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ens-member-head {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tbl-text-secondary);
+}
+.ens-member-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ens-mchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--tbl-border);
+  background: transparent;
+  color: var(--tbl-text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ens-mchip.selected {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
+.ens-mchip-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+@media (max-width: 768px) {
+  .ens-body { padding: 8px 10px 24px; gap: 9px; }
+  #ens-canvas { height: 450px; }
+  .ens-hover-bar { font-size: 11px; padding: 6px 9px; }
+  .ens-tooltip { width: 320px; padding: 6px 8px; }
+  .ens-tt-grid { gap: 2px 3px; }
+  .ens-tt-row1 { font-size: 10px; }
+  .ens-tt-row2 { font-size: 9px; }
+  .point-actions .detail-btn { font-size: 11.5px; padding: 8px 6px; }
+  .point-actions .detail-btn .material-symbols-rounded { font-size: 16px; }
 }

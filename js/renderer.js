@@ -1526,12 +1526,13 @@ window.METFS_RENDERER = (function () {
     const isDark = Boolean(opts?.isDark);
     const pMode = opts?.precipMode || 'hourly'; // 'hourly' | 'cum'
     const selectedMember = opts?.selectedMember || 'ALL'; // 'ALL' | 'CTRL' | 'MEAN' | 'P01'..'P20'
+    const hoveredMember = opts?.hoveredMember || null;    // dynamic curve closest to cursor
     const hoverIdx = opts?.hoverIdx ?? -1;
 
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const rect = canvas.getBoundingClientRect();
     const W = Math.max(300, Math.round(rect.width || 800));
-    const H = Math.max(360, Math.round(rect.height || 480));
+    const H = Math.max(400, Math.round(rect.height || 530));
     if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
       canvas.width = Math.round(W * dpr);
       canvas.height = Math.round(H * dpr);
@@ -1550,10 +1551,10 @@ window.METFS_RENDERER = (function () {
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, W, H);
 
-    const padL = W < 520 ? 38 : 48;
-    const padR = W < 520 ? 34 : 44;
-    const padT = 26;
-    const gap = 32;
+    const padL = W < 520 ? 40 : 50;
+    const padR = W < 520 ? 38 : 48;
+    const padT = 28;
+    const gap = 56;
     const padB = 26;
     const plotW = W - padL - padR;
     const availH = H - padT - gap - padB;
@@ -1563,9 +1564,12 @@ window.METFS_RENDERER = (function () {
     const N = ens.hours;
     const xOf = i => padL + (i / Math.max(1, N - 1)) * plotW;
 
-    // 1. Vertical 00:00 TSİ Day Dividers & Date Labels
+    // 1. Vertical 00:00 TSİ Day Dividers & Non-Overlapping Date Labels (cleanly below top plot & below bottom plot)
+    ctx.save();
     ctx.font = '600 10.5px Poppins, sans-serif';
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    let lastLblX = -999;
     for (let i = 0; i < N; i++) {
       const d = toTrDate(ens.times[i]);
       if (d.getUTCHours() === 0 || i === 0) {
@@ -1576,13 +1580,18 @@ window.METFS_RENDERER = (function () {
         ctx.moveTo(x, padT); ctx.lineTo(x, padT + topH);
         ctx.moveTo(x, botY); ctx.lineTo(x, botY + botH);
         ctx.stroke();
-        if (i === 0 || (x - padL > 26 && padL + plotW - x > 26)) {
+
+        const lblX = i === 0 ? Math.max(padL + 18, x) : x;
+        if (lblX - lastLblX >= 46 && lblX <= padL + plotW - 18) {
           ctx.fillStyle = txtCol;
           const lbl = `${d.getUTCDate()} ${MONTHS_SHORT_TR[d.getUTCMonth()]}`;
-          ctx.fillText(lbl, x + (i === 0 ? 18 : 0), padT + topH + 15);
+          ctx.fillText(lbl, lblX, padT + topH + 7);
+          ctx.fillText(lbl, lblX, botY + botH + 7);
+          lastLblX = lblX;
         }
       }
     }
+    ctx.restore();
 
     // =====================================================
     // TOP PANEL: 2 m TEMPERATURE ENSEMBLE (°C)
@@ -1618,7 +1627,10 @@ window.METFS_RENDERER = (function () {
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.font = '700 11.5px Poppins, sans-serif';
     ctx.fillStyle = titleCol;
-    ctx.fillText('2 m Sıcaklık Ensemble (°C) — P01..P20 + Kontrol + Ort.', padL, 7);
+    ctx.fillText(
+      plotW < 360 ? '2 m Sıcaklık Ensemble (°C) — P01..P20' : '2 m Sıcaklık Ensemble (°C) — P01..P20 + Kontrol + Ort.',
+      padL, 7
+    );
 
     // P10-P90 & P25-P75 shaded probability bands
     function drawBand(hiArr, loArr, fill) {
@@ -1635,19 +1647,22 @@ window.METFS_RENDERER = (function () {
     drawBand(ens.stats.tP90, ens.stats.tP10, isDark ? 'rgba(56,189,248,0.12)' : 'rgba(14,165,233,0.11)');
     drawBand(ens.stats.tP75, ens.stats.tP25, isDark ? 'rgba(56,189,248,0.18)' : 'rgba(14,165,233,0.16)');
 
+    const focusMemberId = (hoveredMember && hoveredMember.startsWith('P'))
+      ? hoveredMember
+      : (selectedMember.startsWith('P') ? selectedMember : null);
+    const hasFilterFocus = Boolean(focusMemberId || selectedMember === 'CTRL' || selectedMember === 'MEAN');
+
     // 20 Member Spaghetti Lines (P01..P20)
-    const isSingleMember = selectedMember.startsWith('P');
     for (let m = 0; m < ens.members.length; m++) {
       const mem = ens.members[m];
-      const isFocus = selectedMember === mem.id;
-      if (isFocus) continue; // draw focused member last on top!
+      if (focusMemberId === mem.id) continue; // draw focused member last on top!
       ctx.beginPath();
       for (let i = 0; i < N; i++) {
         const x = xOf(i), y = yT(mem.tempC[i]);
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = mem.color;
-      ctx.globalAlpha = (isSingleMember || selectedMember === 'CTRL' || selectedMember === 'MEAN') ? 0.16 : 0.56;
+      ctx.globalAlpha = hasFilterFocus ? 0.18 : 0.56;
       ctx.lineWidth = 1.1;
       ctx.stroke();
     }
@@ -1660,8 +1675,8 @@ window.METFS_RENDERER = (function () {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.strokeStyle = ctrlCol;
-    ctx.globalAlpha = isSingleMember ? 0.35 : 0.95;
-    ctx.lineWidth = selectedMember === 'CTRL' ? 2.8 : 2.0;
+    ctx.globalAlpha = focusMemberId ? 0.38 : 0.95;
+    ctx.lineWidth = (selectedMember === 'CTRL' || hoveredMember === 'CTRL') ? 3.0 : 2.0;
     ctx.setLineDash([6, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -1673,22 +1688,25 @@ window.METFS_RENDERER = (function () {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.strokeStyle = meanCol;
-    ctx.globalAlpha = isSingleMember ? 0.40 : 1.0;
-    ctx.lineWidth = selectedMember === 'MEAN' ? 3.2 : 2.5;
+    ctx.globalAlpha = focusMemberId ? 0.44 : 1.0;
+    ctx.lineWidth = (selectedMember === 'MEAN' || hoveredMember === 'MEAN') ? 3.2 : 2.5;
     ctx.stroke();
     ctx.globalAlpha = 1;
 
-    // Highlighted Member on top
-    if (isSingleMember) {
-      const mem = ens.members.find(m => m.id === selectedMember);
+    // Highlighted Member on top (clicked or dynamically hovered)
+    if (focusMemberId) {
+      const mem = ens.members.find(m => m.id === focusMemberId);
       if (mem) {
         ctx.beginPath();
         for (let i = 0; i < N; i++) {
           const x = xOf(i), y = yT(mem.tempC[i]);
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
+        ctx.strokeStyle = bg;
+        ctx.lineWidth = 4.6;
+        ctx.stroke();
         ctx.strokeStyle = mem.color;
-        ctx.lineWidth = 3.0;
+        ctx.lineWidth = 2.8;
         ctx.stroke();
       }
     }
@@ -1725,14 +1743,14 @@ window.METFS_RENDERER = (function () {
       ctx.fillText(`%${Math.round(frac * 100)}`, padL + plotW + 5, y);
     }
 
+    // Bottom panel title cleanly below top X-axis date labels (zero overlap!)
     ctx.textAlign = 'left'; ctx.textBaseline = 'top';
     ctx.font = '700 11.5px Poppins, sans-serif';
     ctx.fillStyle = titleCol;
-    ctx.fillText(
-      isCum ? 'Toplam Yağış Ensemble (mm) • Sağ Eksen: Yağış / Kar Olasılığı (%)'
-            : 'Saatlik Yağış Ensemble (mm/s) • Sağ Eksen: Yağış / Kar Olasılığı (%)',
-      padL, botY - 16
-    );
+    const botTitle = plotW < 400
+      ? (isCum ? 'Toplam Yağış (mm) • Sağ: Olasılık (%)' : 'Saatlik Yağış (mm/s) • Sağ: Olasılık (%)')
+      : (isCum ? 'Toplam Yağış Ensemble (mm) • Sağ Eksen: Yağış / Kar Olasılığı (%)' : 'Saatlik Yağış Ensemble (mm/s) • Sağ Eksen: Yağış / Kar Olasılığı (%)');
+    ctx.fillText(botTitle, padL, botY - 20);
 
     // Subtle background PoP% and SnowProb% bars (right 0..100% scale)
     const barW = Math.max(1.5, plotW / N);
@@ -1755,7 +1773,7 @@ window.METFS_RENDERER = (function () {
     // 20 Member Precipitation Spaghetti Curves
     for (let m = 0; m < ens.members.length; m++) {
       const mem = ens.members[m];
-      if (selectedMember === mem.id) continue;
+      if (focusMemberId === mem.id) continue;
       const arr = isCum ? mem.precipCumMm : mem.precipMm;
       ctx.beginPath();
       for (let i = 0; i < N; i++) {
@@ -1763,7 +1781,7 @@ window.METFS_RENDERER = (function () {
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = mem.color;
-      ctx.globalAlpha = (isSingleMember || selectedMember === 'CTRL' || selectedMember === 'MEAN') ? 0.14 : 0.48;
+      ctx.globalAlpha = hasFilterFocus ? 0.16 : 0.48;
       ctx.lineWidth = 1.0;
       ctx.stroke();
     }
@@ -1777,8 +1795,8 @@ window.METFS_RENDERER = (function () {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.strokeStyle = ctrlCol;
-    ctx.globalAlpha = isSingleMember ? 0.35 : 0.95;
-    ctx.lineWidth = selectedMember === 'CTRL' ? 2.6 : 1.8;
+    ctx.globalAlpha = focusMemberId ? 0.36 : 0.95;
+    ctx.lineWidth = (selectedMember === 'CTRL' || hoveredMember === 'CTRL') ? 2.8 : 1.8;
     ctx.setLineDash([5, 3]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -1791,14 +1809,14 @@ window.METFS_RENDERER = (function () {
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.strokeStyle = meanCol;
-    ctx.globalAlpha = isSingleMember ? 0.40 : 1.0;
-    ctx.lineWidth = selectedMember === 'MEAN' ? 3.0 : 2.4;
+    ctx.globalAlpha = focusMemberId ? 0.42 : 1.0;
+    ctx.lineWidth = (selectedMember === 'MEAN' || hoveredMember === 'MEAN') ? 3.0 : 2.4;
     ctx.stroke();
     ctx.globalAlpha = 1;
 
     // Highlighted Member Precip
-    if (isSingleMember) {
-      const mem = ens.members.find(m => m.id === selectedMember);
+    if (focusMemberId) {
+      const mem = ens.members.find(m => m.id === focusMemberId);
       if (mem) {
         const arr = isCum ? mem.precipCumMm : mem.precipMm;
         ctx.beginPath();
@@ -1806,6 +1824,9 @@ window.METFS_RENDERER = (function () {
           const x = xOf(i), y = yP(arr[i]);
           if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
         }
+        ctx.strokeStyle = bg;
+        ctx.lineWidth = 4.4;
+        ctx.stroke();
         ctx.strokeStyle = mem.color;
         ctx.lineWidth = 2.8;
         ctx.stroke();
@@ -1818,12 +1839,12 @@ window.METFS_RENDERER = (function () {
     ctx.strokeRect(padL, padT, plotW, topH);
     ctx.strokeRect(padL, botY, plotW, botH);
 
-    // Interactive Vertical Crosshair on hover/touch
+    // Interactive Vertical Crosshair & scenario dots on hover/touch
     if (hoverIdx >= 0 && hoverIdx < N) {
       const x = xOf(hoverIdx);
       ctx.save();
-      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.75)' : 'rgba(15,23,42,0.65)';
-      ctx.lineWidth = 1.2;
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.78)' : 'rgba(15,23,42,0.68)';
+      ctx.lineWidth = 1.25;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(x, padT); ctx.lineTo(x, padT + topH);
@@ -1831,26 +1852,32 @@ window.METFS_RENDERER = (function () {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Mean & highlighted dots
       const dot = (yy, col, r = 4) => {
         ctx.beginPath(); ctx.arc(x, yy, r, 0, Math.PI * 2);
         ctx.fillStyle = col; ctx.fill();
         ctx.strokeStyle = bg; ctx.lineWidth = 1.5; ctx.stroke();
       };
+      // Show subtle dots for all 20 members at crosshair, plus prominent dots for Mean/Ctrl/Focused
+      for (let m = 0; m < ens.members.length; m++) {
+        const mem = ens.members[m];
+        if (mem.id === focusMemberId) continue;
+        dot(yT(mem.tempC[hoverIdx]), mem.color, 2.3);
+      }
       dot(yT(ens.stats.tMean[hoverIdx]), meanCol, 4.5);
       dot(yT(ens.control.tempC[hoverIdx]), ctrlCol, 3.8);
       dot(yP(meanPArr[hoverIdx]), meanCol, 4.2);
-      if (isSingleMember) {
-        const mem = ens.members.find(m => m.id === selectedMember);
+      dot(yP(ctrlPArr[hoverIdx]), ctrlCol, 3.6);
+      if (focusMemberId) {
+        const mem = ens.members.find(m => m.id === focusMemberId);
         if (mem) {
-          dot(yT(mem.tempC[hoverIdx]), mem.color, 5);
-          dot(yP((isCum ? mem.precipCumMm : mem.precipMm)[hoverIdx]), mem.color, 4.5);
+          dot(yT(mem.tempC[hoverIdx]), mem.color, 5.2);
+          dot(yP((isCum ? mem.precipCumMm : mem.precipMm)[hoverIdx]), mem.color, 4.8);
         }
       }
       ctx.restore();
     }
 
-    return { padL, plotW, N };
+    return { padL, padR, padT, topH, botY, botH, gap, plotW, W, H, N, tLo, tHi, pHi };
   }
 
   return {
