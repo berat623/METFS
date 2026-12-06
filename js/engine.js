@@ -397,7 +397,204 @@ window.METFS_ENGINE = (function () {
   }
 
   // ========================================================================
-  // METFS NOW: Sea-level reduced Barnes Analysis Grid (for 30 m downscaling)
+  // REGIONAL MGM MAX RADAR IMAGE DECODER (1:1 port of MgmRadar.kt — NO composite!)
+  // Reads ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs MAX images
+  // ========================================================================
+  const RADAR_LEGEND_LB = [2, 7, 12, 18, 21, 23, 28, 34, 37, 39, 44, 50, 53, 55, 60, 66];
+  const RADAR_BG = [
+    [[253, 255, 213], true],
+    [[148, 201, 255], true],
+    [[232, 216, 154], true],
+    [[179, 179, 153], false],
+    [[100, 135, 173], false]
+  ];
+
+  // Exact affine fits from MgmRadar.kt for ist & brs (around 40.5N, 29.0E)
+  const RADAR_FITS = {
+    ist: { px: [1.31698549, -0.0292702279, 401.948579], py: [-0.0103895628, -1.31651679, 513.453873] },
+    brs: { px: [1.32132773, 0.0103035425, 229.125491], py: [0.0187964242, -1.32306246, 394.920997] }
+  };
+
+  // Standard 250 km MGM regional radar centers (center pixel ~330, 390, scale 1.32 px/km)
+  const RADAR_CENTERS = {
+    blk: [39.619, 27.926],
+    izm: [38.308, 26.885],
+    mgl: [37.215, 28.364],
+    ant: [36.890, 30.800],
+    zng: [41.450, 31.780],
+    smn: [41.280, 36.330],
+    trb: [41.000, 39.720],
+    erz: [39.900, 41.270],
+    krm: [37.180, 33.220],
+    svs: [39.750, 37.020]
+  };
+
+  let decodedRegionalRadars = [];
+
+  function aeKm(lat, lon, lat0, lon0) {
+    const R = 6371.0;
+    const p0 = (lat0 * Math.PI) / 180, l0 = (lon0 * Math.PI) / 180;
+    const p = (lat * Math.PI) / 180, l = (lon * Math.PI) / 180;
+    const cc = Math.max(-1, Math.min(1, Math.sin(p0) * Math.sin(p) + Math.cos(p0) * Math.cos(p) * Math.cos(l - l0)));
+    const c = Math.acos(cc);
+    const k = c > 1e-9 ? c / Math.sin(c) : 1.0;
+    return [
+      R * k * Math.cos(p) * Math.sin(l - l0),
+      R * k * (Math.cos(p0) * Math.sin(p) - Math.sin(p0) * Math.cos(p) * Math.cos(l - l0))
+    ];
+  }
+
+  function radarLatLonToPx(site, lat, lon) {
+    if (RADAR_FITS[site]) {
+      const f = RADAR_FITS[site];
+      const [e, n] = aeKm(lat, lon, 40.5, 29.0);
+      return [f.px[0] * e + f.px[1] * n + f.px[2], f.py[0] * e + f.py[1] * n + f.py[2]];
+    }
+    const ctr = RADAR_CENTERS[site];
+    if (!ctr) return null;
+    const [e, n] = aeKm(lat, lon, ctr[0], ctr[1]);
+    return [330.0 + e * 1.32, 390.0 - n * 1.32];
+  }
+
+  function decodeRadarImage(site, img) {
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    if (w < 800 || h < 700) return null;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    const rgba = ctx.getImageData(0, 0, w, h).data;
+
+    // 1. Read vertical legend from the image itself (x=786..794, y=376..614)
+    const lgR = [], lgG = [], lgB = [], lgDbz = [];
+    let satCount = 0;
+    for (let y = 376; y <= 614; y++) {
+      const rs = [], gs = [], bs = [];
+      for (let i = 0; i < 9; i++) {
+        const idx = (y * w + 786 + i) * 4;
+        rs.push(rgba[idx]); gs.push(rgba[idx + 1]); bs.push(rgba[idx + 2]);
+      }
+      rs.sort((a, b) => a - b); gs.sort((a, b) => a - b); bs.sort((a, b) => a - b);
+      const r = rs[4], g = gs[4], b = bs[4];
+      lgR.push(r); lgG.push(g); lgB.push(b);
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 120) satCount++;
+      const cls = Math.max(0, Math.min(15, Math.floor((614.5 - y) / 15.0)));
+      const frac = Math.max(0, Math.min(1, (614.5 - 15.0 * cls - y) / 15.0));
+      const lb = RADAR_LEGEND_LB[cls], ub = cls < 15 ? RADAR_LEGEND_LB[cls + 1] : 72;
+      lgDbz.push(lb + (ub - lb) * frac);
+    }
+    if (satCount < 140) return null;
+
+    // 2. Classify map area (x=0..660, y=61..h) with 5-bit color cube cache
+    const out = new Float32Array(w * h);
+    out.fill(NaN);
+    const unknown = new Uint8Array(w * h);
+    const cache = new Float32Array(32768);
+    cache.fill(-1e9);
+
+    function classifyPixel(r, g, b) {
+      let best = 1e9, bestK = 0;
+      for (let k = 0; k < lgDbz.length; k++) {
+        const dr = r - lgR[k], dg = g - lgG[k], db = b - lgB[k];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < best) { best = d; bestK = k; }
+      }
+      let bgBest = 1e9, bgIn = false;
+      for (let k = 0; k < RADAR_BG.length; k++) {
+        const col = RADAR_BG[k][0];
+        const dr = r - col[0], dg = g - col[1], db = b - col[2];
+        const d = dr * dr + dg * dg + db * db;
+        if (d < bgBest) { bgBest = d; bgIn = RADAR_BG[k][1]; }
+      }
+      if (bgBest < 2200 && bgBest <= best) return bgIn ? -1 : NaN;
+      if (best < 3600) return lgDbz[bestK];
+      return -999;
+    }
+
+    for (let y = 61; y < h; y++) {
+      for (let x = 0; x < 660; x++) {
+        if (x < 46 && y > h - 46) continue; // MGM logo
+        const pIdx = y * w + x;
+        const idx4 = pIdx * 4;
+        const r = rgba[idx4], g = rgba[idx4 + 1], b = rgba[idx4 + 2];
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        let v = cache[key];
+        if (v === -1e9) { v = classifyPixel(r, g, b); cache[key] = v; }
+        if (v === -999) unknown[pIdx] = 1;
+        else out[pIdx] = v;
+      }
+    }
+
+    // 3. Clean map overlays (borders, rings, city names) from 3x3 neighborhood
+    const filled = new Float32Array(out);
+    for (let y = 63; y < h - 2; y++) {
+      for (let x = 2; x < 658; x++) {
+        const i = y * w + x;
+        if (!unknown[i]) continue;
+        let dbzSum = 0, nEcho = 0, nCov = 0;
+        for (let dy = -2; dy <= 2; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const j = (y + dy) * w + (x + dx);
+            if (unknown[j]) continue;
+            const v = out[j];
+            if (!Number.isNaN(v)) {
+              nCov++;
+              if (v > 0) { nEcho++; dbzSum += v; }
+            }
+          }
+        }
+        filled[i] = nCov === 0 ? NaN : (nEcho * 2 >= nCov ? dbzSum / nEcho : -1);
+      }
+    }
+
+    // Bounding box in lat/lon for fast early rejection
+    const ctr = RADAR_CENTERS[site] || (site === 'ist' ? [41.02, 28.97] : [40.18, 29.06]);
+    return {
+      site, w, h, dbz: filled,
+      latMin: ctr[0] - 2.6, latMax: ctr[0] + 2.6,
+      lonMin: ctr[1] - 3.4, lonMax: ctr[1] + 3.4
+    };
+  }
+
+  async function loadRegionalRadars(siteList, cacheBust) {
+    if (!siteList || !siteList.length) return [];
+    const results = await Promise.all(siteList.map(site => new Promise(resolve => {
+      const img = new Image();
+      img.onload = () => {
+        try { resolve(decodeRadarImage(site, img)); }
+        catch { resolve(null); }
+      };
+      img.onerror = () => resolve(null);
+      img.src = `data/radar/${site}max15.jpg?t=${cacheBust}`;
+    })));
+    decodedRegionalRadars = results.filter(Boolean);
+    return decodedRegionalRadars;
+  }
+
+  /** Samples MAX reflectivity (dBZ) across all covering regional radars (ist, brs, blk, etc.). */
+  function sampleRegionalRadarDbz(lat, lon) {
+    if (!decodedRegionalRadars.length) return NaN;
+    let maxDbz = NaN;
+    let covered = false;
+    for (let r = 0; r < decodedRegionalRadars.length; r++) {
+      const rad = decodedRegionalRadars[r];
+      if (lat < rad.latMin || lat > rad.latMax || lon < rad.lonMin || lon > rad.lonMax) continue;
+      const xy = radarLatLonToPx(rad.site, lat, lon);
+      if (!xy) continue;
+      const x = Math.round(xy[0]), y = Math.round(xy[1]);
+      if (x < 1 || x >= 659 || y < 62 || y >= rad.h - 1) continue;
+      const v = rad.dbz[y * rad.w + x];
+      if (Number.isNaN(v)) continue;
+      covered = true;
+      if (v > 0 && (Number.isNaN(maxDbz) || v > maxDbz)) maxDbz = v;
+    }
+    if (!covered) return NaN;
+    return Number.isNaN(maxDbz) ? -1 : maxDbz;
+  }
+
+  // ========================================================================
+  // METFS NOW: Sea-level reduced Barnes Analysis Grid (for 1 cm downscaling)
   // ========================================================================
   function buildNowGrid(obs, domain, nx, ny) {
     const n = nx * ny;
@@ -415,8 +612,10 @@ window.METFS_ENGINE = (function () {
       RAIN_1H: new Float32Array(n),
       RAIN_24H: new Float32Array(n),
       SNOW_DEPTH: new Float32Array(n),
+      SNOW_ELEV: new Float32Array(n),
       SST: new Float32Array(n),
       MSLP: new Float32Array(n),
+      PRESSURE: new Float32Array(n),
       ELEV: new Float32Array(n),
       // Coarse temperature preview for scale calculation
       TEMPERATURE: new Float32Array(n),
@@ -488,7 +687,8 @@ window.METFS_ENGINE = (function () {
         const idx = j * nx + i;
 
         let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, pSum = 0, elSum = 0;
-        let p1Sum = 0, p24Sum = 0, snSum = 0, visSum = 0, cldSum = 0, tsSum = 0;
+        let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
+        let snW = 0, snSum = 0, snMinElev = 9999;
         let sstW = 0, sstSum = 0;
 
         for (let dy = -searchCells; dy <= searchCells; dy++) {
@@ -507,8 +707,14 @@ window.METFS_ENGINE = (function () {
               uSum += o.u * wgt; vSum += o.v * wgt;
               pSum += o.p * wgt; elSum += o.el * wgt;
               p1Sum += o.p1 * wgt; p24Sum += o.p24 * wgt;
-              snSum += o.sn * wgt; visSum += o.vis * wgt;
+              visSum += o.vis * wgt;
               cldSum += o.cloud * wgt; tsSum += o.hasTS * wgt;
+              if (o.sn > 0 && d2 <= 0.38 * 0.38) {
+                const sw = Math.exp(-d2 / (2 * 0.16 * 0.16));
+                snW += sw;
+                snSum += o.sn * sw;
+                if (o.el < snMinElev) snMinElev = o.el;
+              }
               if (o.sst != null) { sstW += wgt; sstSum += o.sst * wgt; }
             }
           }
@@ -524,7 +730,7 @@ window.METFS_ENGINE = (function () {
           wSum = 1;
           tSlSum = best.tSl; tdSlSum = best.tdSl; uSum = best.u; vSum = best.v;
           pSum = best.p; elSum = best.el; p1Sum = best.p1; p24Sum = best.p24;
-          snSum = best.sn; visSum = best.vis; cldSum = best.cloud; tsSum = best.hasTS;
+          visSum = best.vis; cldSum = best.cloud; tsSum = best.hasTS;
         }
 
         const el = elSum / wSum;
@@ -535,6 +741,7 @@ window.METFS_ENGINE = (function () {
         const tC = tSl - 0.0065 * el;
         const tdC = Math.min(tC, tdSl - 0.0020 * el);
         const rh = calcRh(tC, tdC);
+        const mslpVal = pSum / wSum;
 
         grid.T_SL[idx] = tSl;
         grid.TD_SL[idx] = tdSl;
@@ -545,13 +752,15 @@ window.METFS_ENGINE = (function () {
         grid.PRECIPITATION[idx] = p1Sum / wSum;
         grid.RAIN_1H[idx] = p1Sum / wSum;
         grid.RAIN_24H[idx] = p24Sum / wSum;
-        grid.SNOW_DEPTH[idx] = snSum / wSum;
+        grid.SNOW_DEPTH[idx] = snW > 0.02 ? (snSum / snW) : 0;
+        grid.SNOW_ELEV[idx] = snW > 0.02 ? snMinElev : 9999;
         grid.FOG[idx] = visSum / wSum;
         grid.CLOUD_COVER[idx] = Math.min(100, Math.max(0, cldSum / wSum));
         grid.PRESSURE_TEND[idx] = 0;
         grid.LIGHTNING[idx] = (tsSum / wSum) > 0.15 ? (tsSum / wSum) * 0.8 : 0;
         grid.SST[idx] = sstW > 0 ? sstSum / sstW : Math.max(6, Math.min(27, tSl * 0.65 + 7));
-        grid.MSLP[idx] = pSum / wSum;
+        grid.MSLP[idx] = mslpVal;
+        grid.PRESSURE[idx] = mslpVal;
         grid.TEMPERATURE[idx] = tC;
         grid.FEELS_LIKE[idx] = calcFeelsLike(tC, rh, wKmh);
         grid.DEWPOINT[idx] = tdC;
@@ -625,21 +834,36 @@ window.METFS_ENGINE = (function () {
     const cld = Math.min(100, Math.max(0, cldBase + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0)));
     if (paramId === 'CLOUD_COVER') return cld;
 
+    if (paramId === 'PRESSURE') return sampleGrid(grid, 'MSLP', lat, lon);
+
     const precip = sampleGrid(grid, 'PRECIPITATION', lat, lon) || 0;
     const oroMult = 1 + Math.min(0.65, Math.max(0, (z - 250) / 1600));
-    const oroPrecip = precip > 0.04 ? precip * oroMult : precip;
+    let oroPrecip = precip > 0.04 ? precip * oroMult : precip;
 
+    // Regional MAX Radar (ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs) — direct from image!
+    let dbzVal = NaN;
+    if (!isForecast) {
+      const regDbz = sampleRegionalRadarDbz(lat, lon);
+      if (!Number.isNaN(regDbz)) {
+        dbzVal = regDbz;
+        if (regDbz >= 5) {
+          // Marshall-Palmer R = (Z/200)^(1/1.6)
+          const radarMm = Math.pow(Math.pow(10, regDbz / 10) / 200, 1 / 1.6);
+          oroPrecip = Math.max(oroPrecip, radarMm);
+        }
+      }
+    }
+    if (Number.isNaN(dbzVal)) dbzVal = precipToDbz(oroPrecip);
+
+    if (paramId === 'RADAR') return dbzVal;
     if (paramId === 'PRECIPITATION') return oroPrecip;
     if (paramId === 'RAIN_1H') return oroPrecip;
     if (paramId === 'RAIN_24H') return (sampleGrid(grid, 'RAIN_24H', lat, lon) || 0) * oroMult;
-    if (paramId === 'RADAR') return precipToDbz(oroPrecip);
 
     const light = sampleGrid(grid, 'LIGHTNING', lat, lon) || 0;
     if (paramId === 'LIGHTNING') return light;
 
     const frzLvl = Math.max(0, Math.round((tSl / 6.5) * 1000));
-    const dbzVal = precipToDbz(oroPrecip);
-    // Estimate warm-nose aloft when cold valley/surface air undercuts milder airmass
     const envT = tSl - 0.0065 * Math.max(0, z + 350);
     const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.15 ? 1.8 : 0));
     const pType = calcPrecipType(oroPrecip, tC, twC, null, light > 0.1 ? 650 : 0, {
@@ -655,7 +879,14 @@ window.METFS_ENGINE = (function () {
 
     if (paramId === 'SNOW_DEPTH' || paramId === 'SNOW_ACCUM') {
       const baseSn = sampleGrid(grid, isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH', lat, lon) || 0;
-      if (isSea || tC > 6) return 0;
+      if (isSea || baseSn < 0.5 || tC > 4.2) return 0;
+      if (!isForecast) {
+        const snElev = sampleGrid(grid, 'SNOW_ELEV', lat, lon);
+        // Prevent mountain snow from bleeding into warm/lowland valleys!
+        if (Number.isFinite(snElev) && snElev < 9000 && z < snElev - 180) return 0;
+        const elevGain = Number.isFinite(snElev) && snElev < 9000 ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
+        return Math.max(0, baseSn * elevGain);
+      }
       return baseSn * (1 + Math.max(0, (z - baseElev) / 550) - aspectAdj * 0.15);
     }
 
@@ -703,9 +934,10 @@ window.METFS_ENGINE = (function () {
 
     if (onProgress) onProgress(0.6);
     const trGrid = buildNowGrid(payload.obs, TURKEY, 160, 84);
-    if (onProgress) onProgress(0.8);
+    if (onProgress) onProgress(0.78);
     const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 110, 84);
-    await demProm;
+    const radarSites = payload.radars || ['ist', 'brs', 'blk'];
+    await Promise.all([demProm, loadRegionalRadars(radarSites, payload.updatedEpochSec || Date.now())]);
     if (onProgress) onProgress(1.0);
 
     return {

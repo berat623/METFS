@@ -33,7 +33,8 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "METFS NOW Sync"
-          git add data/now.json data/radar_comp.jpg 2>/dev/null || true
+          git add data/now.json data/radar/ 2>/dev/null || true
+          git rm -f --ignore-unmatch data/radar_comp.jpg 2>/dev/null || true
           if git diff --staged --quiet; then
             echo "Verilerde değişiklik yok."
             exit 0

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-METFS NOW — Türkiye geneli canlı gözlem toplayıcı (MGM 81 il + METAR).
-Yalnızca Python standart kütüphanesi kullanır; GitHub Actions'ta hızlı çalışır.
-Çıktı: data/now.json ve data/radar_comp.jpg
+METFS NOW — Türkiye geneli canlı gözlem + Bölgesel MAX Radar toplayıcı.
+Kaynaklar: MGM 81 il tüm otomatik istasyonlar, METAR, ve bölgesel MAX radarlar
+(ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs — Türkiye kompozit KULLANILMAZ).
 """
 import concurrent.futures
 import gzip
@@ -11,13 +11,15 @@ import math
 import os
 import time
 import urllib.request
-import urllib.error
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
+RADAR_DIR = os.path.join(DATA_DIR, "radar")
 MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
-OUT_RADAR = os.path.join(DATA_DIR, "radar_comp.jpg")
+
+# Bölgesel MGM MAX radarları (250 km menzil, 880x720) — kompozit kullanılmaz
+RADAR_SITES = ["ist", "brs", "blk", "izm", "mgl", "ant", "zng", "smn", "trb", "erz", "krm", "svs"]
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 MGM_HEADERS = {
@@ -37,7 +39,7 @@ def http_get(url, headers=None, timeout=12):
         except Exception:
             if attempt == 1:
                 return None
-            time.sleep(0.5)
+            time.sleep(0.4)
     return None
 
 
@@ -115,10 +117,19 @@ def collect_mgm(meta):
                 p1 = valid_num(r.get("yagis1Saat"), 0, 300)
                 p10 = valid_num(r.get("yagis10Dk"), 0, 100)
                 p24 = valid_num(r.get("yagis24Saat"), 0, 600)
-                snow = valid_num(r.get("karYukseklik"), 0, 800)
+                snow = valid_num(r.get("karYukseklik"), 0, 500)
                 sst = valid_num(r.get("denizSicaklik"), 0, 40)
                 vis = valid_num(r.get("gorus"), 0, 50000)
                 hadise = r.get("hadiseKodu") or ""
+
+                # Kar sensörü kalite kontrolü (sıcak/alçak istasyonlardaki arızalı kar okumalarını ele)
+                if snow is not None and snow > 0:
+                    if t > 5.5 and m["elev"] < 1400:
+                        snow = None
+                    elif snow > 25 and t > 3.5 and m["elev"] < 1200:
+                        snow = None
+                    elif t > 9.0:
+                        snow = None
 
                 rec = {
                     "s": "MGM",
@@ -221,14 +232,36 @@ def collect_metar():
     return obs
 
 
-def fetch_radar():
-    url = "https://www.mgm.gov.tr/FTPDATA/uzal/radar/comp/compmax15.jpg"
-    raw = http_get(url, headers=MGM_HEADERS, timeout=15)
-    if raw and len(raw) > 5000 and raw[:2] == b"\xff\xd8":
-        with open(OUT_RADAR, "wb") as f:
+def fetch_regional_radar(site):
+    url = f"https://www.mgm.gov.tr/FTPDATA/uzal/radar/{site}/{site}max15.jpg"
+    raw = http_get(url, headers=MGM_HEADERS, timeout=14)
+    # 2876 byte placeholder resimlerini ele; gerçek 880x720 MAX radar > 25 KB olur
+    if raw and len(raw) > 25000 and raw[:2] == b"\xff\xd8":
+        out_path = os.path.join(RADAR_DIR, f"{site}max15.jpg")
+        with open(out_path, "wb") as f:
             f.write(raw)
-        return True
-    return False
+        return site
+    return None
+
+
+def collect_regional_radars():
+    os.makedirs(RADAR_DIR, exist_ok=True)
+    # Eski kompozit radar varsa kaldır
+    old_comp = os.path.join(DATA_DIR, "radar_comp.jpg")
+    if os.path.exists(old_comp):
+        try:
+            os.remove(old_comp)
+        except Exception:
+            pass
+    active = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [ex.submit(fetch_regional_radar, s) for s in RADAR_SITES]
+        for fut in concurrent.futures.as_completed(futs):
+            res = fut.result()
+            if res:
+                active.append(res)
+    # Sırayı koru (ist, brs, blk önce)
+    return [s for s in RADAR_SITES if s in active]
 
 
 def main():
@@ -236,20 +269,20 @@ def main():
     meta = load_mgm_meta()
     mgm_obs = collect_mgm(meta)
     metar_obs = collect_metar()
-    radar_ok = fetch_radar()
+    radars = collect_regional_radars()
 
     all_obs = mgm_obs + metar_obs
     now_sec = int(time.time())
     payload = {
         "updatedEpochSec": now_sec,
         "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
-        "radarAvailable": radar_ok,
+        "radars": radars,
         "obs": all_obs,
     }
     if all_obs:
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, Radar={radar_ok}")
+        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, MAX Radarlar={radars}")
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
 

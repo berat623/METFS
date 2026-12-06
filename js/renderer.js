@@ -236,8 +236,8 @@ window.METFS_RENDERER = (function () {
         return val < 0 ? null : `${Math.round(val)} m`;
       case 'FREEZING_LEVEL':
         return `${Math.round(val)} m`;
-      case 'PRESSURE_TEND':
-        return `${val >= 0 ? '+' : ''}${val.toFixed(1)}`;
+      case 'PRESSURE':
+        return `${val.toFixed(1)} hPa`;
       case 'LIGHTNING':
         return val < 0.01 ? null : `${val.toFixed(2)}`;
       default:

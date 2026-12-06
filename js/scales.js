@@ -47,7 +47,7 @@ window.METFS_SCALES = (function () {
     SAT_VIS:        { id: 'SAT_VIS',        label: 'Uydu Görünür',      unit: '%',          decimals: 0 },
     WET_BULB:       { id: 'WET_BULB',       label: 'Islak Termometre',  unit: '°C',         decimals: 1 },
     CLOUD_BASE:     { id: 'CLOUD_BASE',     label: 'Bulut Tabanı',      unit: 'm',          decimals: 0 },
-    PRESSURE_TEND:  { id: 'PRESSURE_TEND',  label: 'Basınç Değişimi',   unit: 'hPa/3s',     decimals: 1 },
+    PRESSURE:       { id: 'PRESSURE',       label: 'Basınç',            unit: 'hPa',        decimals: 1 },
     ICING:          { id: 'ICING',          label: 'Yol Buzlanması',    unit: '%',          decimals: 0 },
     RAIN_1H:        { id: 'RAIN_1H',        label: 'Yağış 1 sa',        unit: 'mm',         decimals: 1 },
     RAIN_24H:       { id: 'RAIN_24H',       label: 'Yağış 24 sa',       unit: 'mm',         decimals: 1 },
@@ -71,7 +71,7 @@ window.METFS_SCALES = (function () {
   const NOW_LAYERS = [
     'TEMPERATURE', 'FEELS_LIKE', 'WET_BULB', 'DEWPOINT', 'HUMIDITY', 'WIND_SPEED',
     'PRECIP_TYPE', 'RADAR', 'PRECIPITATION', 'FOG', 'CLOUD_COVER', 'CLOUD_BASE',
-    'PRESSURE_TEND', 'LIGHTNING', 'RAIN_1H', 'RAIN_24H', 'SNOW_DEPTH', 'ICING',
+    'PRESSURE', 'LIGHTNING', 'RAIN_1H', 'RAIN_24H', 'SNOW_DEPTH', 'ICING',
     'ROAD_TEMP', 'WIND_CHILL', 'WBGT', 'VISIBILITY', 'SNOW_RATE', 'FIRE_RISK',
     'FREEZING_LEVEL', 'SST'
   ];
@@ -313,9 +313,13 @@ window.METFS_SCALES = (function () {
         const st = [rgba(200, 30, 60, 240), rgba(245, 120, 40, 235), rgba(250, 210, 70, 230), rgba(120, 200, 120, 225), rgba(90, 160, 220, 220), rgba(200, 215, 245, 210)];
         return makeSpec({ parameter: paramId, minVal: 30, maxVal: 4000, unit: 'taban m', ticks: [30, 100, 300, 1000, 4000], tickLabels: ['30', '100', '300', '1000', '4000'], logScale: true, gradientColors: st, lut: buildLut(st) });
       }
-      case 'PRESSURE_TEND': {
-        const st = [rgba(33, 64, 154, 235), rgba(90, 140, 210, 230), rgba(235, 235, 235, 200), rgba(240, 140, 90, 230), rgba(180, 30, 40, 235)];
-        return makeSpec({ parameter: paramId, minVal: -6, maxVal: 6, unit: 'hPa/3s', ticks: [-6, -3, 0, 3, 6], gradientColors: st, lut: buildLut(st) });
+      case 'PRESSURE': {
+        const st = [
+          rgba(88, 28, 135, 235), rgba(37, 99, 235, 232), rgba(14, 165, 233, 225),
+          rgba(52, 211, 153, 220), rgba(250, 204, 21, 225), rgba(249, 115, 22, 232), rgba(220, 38, 38, 238)
+        ];
+        const r = makeDynamicRange(dataMin, dataMax, 960, 1050, 8, [2, 3, 4, 5, 8, 10]);
+        return makeSpec({ parameter: paramId, minVal: r.lo, maxVal: r.hi, unit: 'hPa', ticks: r.ticks, gradientColors: st, lut: buildLut(st) });
       }
       case 'ICING': {
         const st = [rgba(190, 235, 255, 150), rgba(110, 190, 245, 200), rgba(40, 110, 220, 225), rgba(120, 50, 200, 240), rgba(220, 30, 160, 250)];
