@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0B57D0">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>METFS 1 KM — METFS NOW</title>
+  <title>METFS 1 CM — METFS NOW</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" href="assets/icon.png">
   <link rel="apple-touch-icon" href="assets/icon.png">
@@ -211,12 +211,55 @@
     </div>
 
     <div class="skewt-body">
-      <div id="skewt-indices" class="skewt-indices"></div>
-      <div class="skewt-canvas-wrap">
-        <canvas id="skewt-canvas"></canvas>
+      <div class="skewt-toolbar">
+        <div id="skewt-parcel-tabs" class="skewt-parcel-tabs">
+          <button class="tbl-chip selected" data-parcel="sb">Yüzey (SB)</button>
+          <button class="tbl-chip" data-parcel="ml">Karışık (ML)</button>
+          <button class="tbl-chip" data-parcel="mu">En Kararsız (MU)</button>
+        </div>
+        <div class="skewt-slider-wrap">
+          <input id="skewt-hour-slider" class="m3-slider" type="range" min="0" max="167" step="1" value="0">
+        </div>
       </div>
-      <div id="skewt-hover-bar" style="font-size:12px;color:var(--tbl-text-secondary);text-align:center;">
-        Seviye değerlerini görmek için diyagram üzerinde gezinin veya dokunun.
+
+      <div id="skewt-diag" class="skewt-diag">Atmosfer profili hesaplanıyor...</div>
+
+      <div class="skewt-visual-grid">
+        <div class="skewt-canvas-wrap">
+          <div class="skewt-legend-strip">
+            <span><i style="background:#EF4444;"></i>Sıcaklık (T)</span>
+            <span><i style="background:#10B981;"></i>Çiğ Nok. (Td)</span>
+            <span><i style="background:#38BDF8;"></i>Islak (Tw)</span>
+            <span><i style="background:#F59E0B;"></i>Parsel (Tp)</span>
+            <span><i style="background:rgba(139,92,246,0.55);"></i>DGZ (-12/-18°)</span>
+          </div>
+          <canvas id="skewt-canvas"></canvas>
+          <div id="skewt-hover-bar" class="skewt-hover-bar">
+            Seviye değerlerini görmek için diyagram üzerinde gezinin veya dokunun.
+          </div>
+        </div>
+
+        <div class="skewt-hodo-card">
+          <div class="skewt-hodo-head">
+            <span>Hodograph (Rüzgâr Kayması)</span>
+            <span class="skewt-hodo-sub">kt • RM: Bunkers Sağ</span>
+          </div>
+          <canvas id="skewt-hodo-canvas"></canvas>
+          <div class="skewt-hodo-legend">
+            <span><i style="background:#EF4444;"></i>0–1 km</span>
+            <span><i style="background:#10B981;"></i>1–3 km</span>
+            <span><i style="background:#3B82F6;"></i>3–6 km</span>
+            <span><i style="background:#A855F7;"></i>6–9 km</span>
+            <span><i style="background:#F59E0B;"></i>RM</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="skewt-indices" class="skewt-sections-host"></div>
+
+      <div class="skewt-section">
+        <div class="skewt-sec-title">Dikey Atmosfer Profili (Basınç Seviyeleri)</div>
+        <div id="skewt-level-table-wrap" class="skewt-table-wrap"></div>
       </div>
     </div>
   </div>
@@ -282,12 +325,13 @@
           <span class="material-symbols-rounded">close</span>
         </button>
       </div>
-      <div class="dialog-body" style="font-size:13px;line-height:1.55;color:var(--on-surface-variant);">
-        <p><strong style="color:#EF4444;">Kırmızı çizgi:</strong> Hava sıcaklığı profili (°C).</p>
-        <p><strong style="color:#10B981;">Yeşil çizgi:</strong> Çiğ noktası profili (°C). Kırmızı ile yeşil birbirine yaklaştıkça nem artar ve bulut oluşur.</p>
-        <p><strong style="color:#F59E0B;">Kesikli turuncu çizgi:</strong> Yükselen hava parselinin yolu (CAPE / konveksiyon potansiyeli).</p>
-        <p><strong style="color:#38BDF8;">Mavi çizgi:</strong> 0°C donma izotermi (kar/yağmur sınırı için kritik).</p>
-        <p><strong>Sağ kenar:</strong> Basınç seviyelerindeki rüzgar hızı ve yönü (km/h).</p>
+      <div class="dialog-body" style="font-size:12.5px;line-height:1.58;color:var(--on-surface-variant);">
+        <p><strong style="color:#EF4444;">Kırmızı çizgi (T):</strong> Dikey hava sıcaklığı profili (°C). Sağa eğilmesi enversiyon (sıcak tabaka) gösterir.</p>
+        <p><strong style="color:#10B981;">Yeşil çizgi (Td):</strong> Çiğ noktası (°C). Kırmızı ile yeşil yaklaştıkça nem %100'e çıkar ve sol şeritte bulut katmanı oluşur.</p>
+        <p><strong style="color:#38BDF8;">Kesikli mavi (Tw):</strong> Islak termometre profili. 0°C çizgisini kestiği yükseklik (<strong>WBZ</strong>) kar/yağmur sınırını belirler.</p>
+        <p><strong style="color:#F59E0B;">Kesikli turuncu (Tp):</strong> Seçili parselin (SB/ML/MU) yükselme yolu. <strong>Turuncu dolgu CAPE</strong> (kararsızlık), <strong>mavi dolgu CIN</strong> (kapak/engelleme) enerjisidir.</p>
+        <p><strong style="color:#8B5CF6;">Mor bant (DGZ -12°/-18°C):</strong> Dendritik kar kristali büyüme zonu; burada yüksek nem yoğun kar yağışı üretir.</p>
+        <p><strong>Sağ kenar rüzgâr barbları & Hodograph:</strong> Kısa çizgi 5 kt, uzun çizgi 10 kt, üçgen flama 50 kt gösterir. Hodograph'taki saat yönünde kıvrılma (yüksek SRH) ve 0–6 km kayma (>35 kt) organize fırtına/süperhücre potansiyelini gösterir.</p>
       </div>
       <div class="dialog-foot" style="justify-content:flex-end;">
         <button id="skewt-info-ok" class="retry-btn" style="margin-top:0;padding:8px 18px;">Anladım</button>

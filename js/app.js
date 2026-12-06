@@ -46,7 +46,11 @@
     orderedColumns: R.TABLE_COLUMNS.map(c => c.id),
     visibleColumns: new Set(R.TABLE_COLUMNS.filter(c => c.defaultVisible).map(c => c.id)),
     skewTProfile: null,
+    skewTLoc: null,
     skewTHourIdx: 0,
+    skewTParcel: 'sb',
+    skewTSounding: null,
+    skewTSoundingIdx: -1,
     skewTMeta: null
   };
 
@@ -322,7 +326,11 @@
 
   function selectParameter(paramId) {
     state.selectedParameter = paramId;
-    chipHost.querySelectorAll('.layer-chip').forEach(b => b.classList.toggle('selected', b.dataset.param === paramId));
+    chipHost.querySelectorAll('.layer-chip').forEach(b => {
+      const sel = b.dataset.param === paramId;
+      b.classList.toggle('selected', sel);
+      if (sel && b.scrollIntoView) b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    });
     rebuildActiveBitmaps();
     if (state.tappedPoint) renderPointCardUI();
   }
@@ -335,7 +343,8 @@
         pointCard.classList.add('hidden');
         scheduleRedraw();
       },
-      onOpenDetail: openLocationDetail
+      onOpenDetail: openLocationDetail,
+      onOpenSkewT: () => openSkewTScreen(state.tappedPoint)
     });
   }
 
@@ -562,66 +571,127 @@
     drawList();
   }
 
-  // ---- Skew-T Screen ----
-  async function openSkewTScreen() {
-    if (!state.detailTable) return;
+  // ---- Rich Skew-T + Hodograph Screen (Accessible directly from METFS NOW & METFS 1 CM!) ----
+  const skewtCanvas = document.getElementById('skewt-canvas');
+  const skewtHodoCanvas = document.getElementById('skewt-hodo-canvas');
+  const skewtHourSlider = document.getElementById('skewt-hour-slider');
+  const skewtParcelTabs = document.getElementById('skewt-parcel-tabs');
+  const skewtDiagEl = document.getElementById('skewt-diag');
+  const skewtIndicesEl = document.getElementById('skewt-indices');
+  const skewtTableWrapEl = document.getElementById('skewt-level-table-wrap');
+  const skewtHoverBar = document.getElementById('skewt-hover-bar');
+
+  async function openSkewTScreen(locOverride = null) {
+    const src = locOverride || state.detailTable || state.tappedPoint;
+    if (!src) return;
+    const loc = {
+      locationName: src.placeName || src.locationName || 'Konum',
+      lat: src.lat,
+      lon: src.lon,
+      elevationM: src.elevationM ?? 0
+    };
+    state.skewTLoc = loc;
+    state.skewTSounding = null;
+    state.skewTSoundingIdx = -1;
     const scr = document.getElementById('skewt-screen');
     scr.classList.remove('hidden');
-    document.getElementById('skewt-title').textContent = `SKEW-T · ${state.detailTable.locationName}`;
-    document.getElementById('skewt-subtitle').textContent = `METFS sonda · ${state.detailTable.elevationM} m · ${state.detailTable.lat.toFixed(3)}, ${state.detailTable.lon.toFixed(3)}`;
-    document.getElementById('skewt-indices').innerHTML = `<div class="skewt-idx-card"><div class="skewt-idx-lbl">Durum</div><div class="skewt-idx-val">Yükleniyor...</div></div>`;
+    document.getElementById('skewt-title').textContent = `SKEW-T · ${loc.locationName}`;
+    document.getElementById('skewt-subtitle').textContent = `METFS 1 CM Sonda · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    skewtDiagEl.textContent = '16 basınç seviyesi indiriliyor ve termodinamik profil hesaplanıyor...';
+    skewtIndicesEl.innerHTML = '';
+    if (skewtTableWrapEl) skewtTableWrapEl.innerHTML = '';
+
     try {
-      state.skewTProfile = await Engine.fetchSkewTProfile(state.detailTable.lat, state.detailTable.lon);
-      state.skewTHourIdx = Math.min(state.selectedHour, state.skewTProfile.hourly.time.length - 1);
-      renderSkewTUI();
+      state.skewTProfile = await Engine.fetchSkewTProfile(loc.lat, loc.lon);
+      const times = state.skewTProfile.hourly.time;
+      let startIdx = 0;
+      if (state.isNow) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        for (let i = 0; i < times.length; i++) if (times[i] <= nowSec) startIdx = i;
+      } else {
+        startIdx = Math.min(state.selectedHour, times.length - 1);
+      }
+      state.skewTHourIdx = startIdx;
+      if (skewtHourSlider) {
+        skewtHourSlider.max = Math.max(0, times.length - 1);
+        skewtHourSlider.value = startIdx;
+      }
+      renderSkewTUI(null, true);
     } catch (e) {
-      document.getElementById('skewt-indices').innerHTML = `<div class="skewt-idx-card"><div class="skewt-idx-lbl">Hata</div><div class="skewt-idx-val">${e.message}</div></div>`;
+      skewtDiagEl.textContent = 'Sonda indirilemedi: ' + (e.message || e);
     }
   }
 
-  function renderSkewTUI(hoverP = null) {
+  function renderSkewTUI(hoverP = null, forceRecompute = false) {
     if (!state.skewTProfile) return;
     const h = state.skewTProfile.hourly;
     const idx = state.skewTHourIdx;
     const epoch = h.time[idx];
     document.getElementById('skewt-hour-main').textContent = R.formatTurkishTime(epoch);
-    document.getElementById('skewt-hour-sub').textContent = `+${idx} saat`;
+    document.getElementById('skewt-hour-sub').textContent = `+${idx} saat · ${state.skewTLoc?.elevationM ?? 0} m`;
+    if (skewtHourSlider && +skewtHourSlider.value !== idx) skewtHourSlider.value = idx;
 
-    const cape = h.cape?.[idx] ?? 0;
-    const frz = h.freezing_level_height?.[idx] ?? 0;
-    const t850 = h.temperature_850hPa?.[idx];
-    const t500 = h.temperature_500hPa?.[idx];
+    const needsFull = forceRecompute || state.skewTSoundingIdx !== idx || !state.skewTSounding;
+    if (needsFull) {
+      state.skewTSounding = Engine.computeSkewTSounding(state.skewTProfile, idx, state.skewTLoc?.elevationM);
+      state.skewTSoundingIdx = idx;
+    }
+    const sounding = state.skewTSounding;
+    if (!sounding) {
+      skewtDiagEl.textContent = 'Bu saat için yeterli basınç seviyesi verisi bulunamadı.';
+      return;
+    }
 
-    document.getElementById('skewt-indices').innerHTML = `
-      <div class="skewt-idx-card"><div class="skewt-idx-lbl">CAPE</div><div class="skewt-idx-val">${Math.round(cape)} J/kg</div></div>
-      <div class="skewt-idx-card"><div class="skewt-idx-lbl">0°C Seviyesi</div><div class="skewt-idx-val">${Math.round(frz)} m</div></div>
-      <div class="skewt-idx-card"><div class="skewt-idx-lbl">850 hPa T</div><div class="skewt-idx-val">${t850 != null ? t850.toFixed(1) + '°C' : '—'}</div></div>
-      <div class="skewt-idx-card"><div class="skewt-idx-lbl">500 hPa T</div><div class="skewt-idx-val">${t500 != null ? t500.toFixed(1) + '°C' : '—'}</div></div>
-    `;
-
-    const cv = document.getElementById('skewt-canvas');
-    state.skewTMeta = R.drawSkewT(cv, state.skewTProfile, idx, state.isDarkAppTheme, hoverP);
+    state.skewTMeta = R.drawSkewT(skewtCanvas, sounding, state.skewTParcel, state.isDarkAppTheme, hoverP);
+    if (needsFull || hoverP === null) {
+      R.drawHodograph(skewtHodoCanvas, sounding, state.isDarkAppTheme);
+      R.renderSkewTDetails(skewtIndicesEl, skewtTableWrapEl, skewtDiagEl, sounding, state.skewTParcel);
+    }
   }
 
-  const skewtCanvas = document.getElementById('skewt-canvas');
   function handleSkewTHover(clientY) {
-    if (!state.skewTMeta || !state.skewTMeta.levels.length) return;
+    if (!state.skewTMeta || !state.skewTMeta.sounding) return;
     const rect = skewtCanvas.getBoundingClientRect();
     const y = clientY - rect.top;
-    const { padT, plotH, lnBot, lnTop, levels } = state.skewTMeta;
+    const { padT, plotH, lnBot, lnTop, sounding } = state.skewTMeta;
     const frac = Math.max(0, Math.min(1, (y - padT) / plotH));
-    const p = Math.exp(lnTop + frac * (lnBot - lnTop));
-    let nearest = levels[0], best = Infinity;
-    for (const lv of levels) {
-      const d = Math.abs(lv.p - p);
-      if (d < best) { best = d; nearest = lv; }
+    const pTarget = Math.exp(lnTop + frac * (lnBot - lnTop));
+    let nearI = 0, best = Infinity;
+    for (let i = 0; i < sounding.n; i++) {
+      const d = Math.abs(sounding.p[i] - pTarget);
+      if (d < best) { best = d; nearI = i; }
     }
-    document.getElementById('skewt-hover-bar').textContent =
-      `${nearest.p} hPa (~${Math.round(nearest.gh)} m) • Sıcaklık: ${nearest.t.toFixed(1)}°C • Çiğ Nok.: ${nearest.td.toFixed(1)}°C • Nem: %${Math.round(nearest.rh)} • Rüzgar: ${Math.round(nearest.ws)} km/h ${R.compassTr(nearest.wd)}`;
-    renderSkewTUI(nearest.p);
+    const pVal = sounding.p[nearI];
+    const zVal = Math.round(sounding.z[nearI]);
+    const agl = Math.max(0, Math.round(sounding.z[nearI] - sounding.elev));
+    skewtHoverBar.textContent =
+      `${Math.round(pVal)} hPa (${zVal} m MSL / ${agl} m AGL) • T: ${sounding.t[nearI].toFixed(1)}°C • Td: ${sounding.td[nearI].toFixed(1)}°C • Tw: ${sounding.tw[nearI].toFixed(1)}°C • Nem: %${Math.round(sounding.rh[nearI])} • θe: ${Math.round(sounding.thetaE[nearI])} K • w: ${sounding.mix[nearI].toFixed(1)} g/kg • Rüzgar: ${Math.round(sounding.wKmh[nearI])} km/h (${Math.round(sounding.wKt[nearI])} kt) ${R.compassTr(sounding.wDir[nearI])}`;
+    renderSkewTUI(pVal, false);
   }
   skewtCanvas.addEventListener('mousemove', e => handleSkewTHover(e.clientY));
+  skewtCanvas.addEventListener('touchstart', e => { if (e.touches[0]) handleSkewTHover(e.touches[0].clientY); }, { passive: true });
   skewtCanvas.addEventListener('touchmove', e => { if (e.touches[0]) handleSkewTHover(e.touches[0].clientY); }, { passive: true });
+
+  if (skewtParcelTabs) {
+    skewtParcelTabs.querySelectorAll('[data-parcel]').forEach(btn => {
+      btn.onclick = () => {
+        state.skewTParcel = btn.dataset.parcel;
+        skewtParcelTabs.querySelectorAll('[data-parcel]').forEach(b => b.classList.toggle('selected', b === btn));
+        renderSkewTUI(null, false);
+      };
+    });
+  }
+  if (skewtHourSlider) {
+    skewtHourSlider.oninput = e => {
+      state.skewTHourIdx = +e.target.value;
+      renderSkewTUI(null, true);
+    };
+  }
+  window.addEventListener('resize', () => {
+    if (state.skewTSounding && !document.getElementById('skewt-screen').classList.contains('hidden')) {
+      renderSkewTUI(null, false);
+    }
+  });
 
   // ---- Wire Controls ----
   modeBtn.onclick = toggleMode;
@@ -679,12 +749,12 @@
 
   document.getElementById('skewt-back-btn').onclick = () => document.getElementById('skewt-screen').classList.add('hidden');
   document.getElementById('skewt-prev-btn').onclick = () => {
-    if (state.skewTHourIdx > 0) { state.skewTHourIdx = Math.max(0, state.skewTHourIdx - 3); renderSkewTUI(); }
+    if (state.skewTHourIdx > 0) { state.skewTHourIdx = Math.max(0, state.skewTHourIdx - 1); renderSkewTUI(null, true); }
   };
   document.getElementById('skewt-next-btn').onclick = () => {
     if (state.skewTProfile && state.skewTHourIdx < state.skewTProfile.hourly.time.length - 1) {
-      state.skewTHourIdx = Math.min(state.skewTProfile.hourly.time.length - 1, state.skewTHourIdx + 3);
-      renderSkewTUI();
+      state.skewTHourIdx = Math.min(state.skewTProfile.hourly.time.length - 1, state.skewTHourIdx + 1);
+      renderSkewTUI(null, true);
     }
   };
   document.getElementById('skewt-info-btn').onclick = () => document.getElementById('skewt-info-dialog').classList.remove('hidden');
@@ -692,7 +762,7 @@
   document.getElementById('skewt-info-ok').onclick = () => document.getElementById('skewt-info-dialog').classList.add('hidden');
   document.getElementById('skewt-export-btn').onclick = () => {
     const a = document.createElement('a');
-    a.download = `METFS-SkewT-${state.detailTable?.locationName || 'konum'}.png`;
+    a.download = `METFS-SkewT-${state.skewTLoc?.locationName || 'konum'}.png`;
     a.href = skewtCanvas.toDataURL('image/png');
     a.click();
   };

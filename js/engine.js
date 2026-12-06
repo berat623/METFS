@@ -252,11 +252,12 @@ window.METFS_ENGINE = (function () {
   }
 
   // ========================================================================
-  // AWS TERRARIUM 30 m / 1 km DEM TILE MANAGER (TerrariumDem.kt 1:1 port)
+  // AWS TERRARIUM 1 cm DEM TILE MANAGER (z7 -> z10 -> z12 -> z13 -> z14 ~7.5 m)
+  // Scale-invariant C0 central-difference slopes + C1 Catmull-Rom elevation
   // ========================================================================
   const demTiles = new Map();      // key "z/x/y" -> Float32Array(65536) (elev in meters)
   const demInFlight = new Map();   // key "z/x/y" -> Promise<Float32Array|null>
-  const MAX_FINE_TILES = 96;
+  const MAX_FINE_TILES = 148;
   const fineKeysOrder = [];
 
   function mercY(lat) {
@@ -321,10 +322,12 @@ window.METFS_ENGINE = (function () {
     return p;
   }
 
-  /** Choose ideal DEM zoom for current map zoom: z7 (~1km), z10 (~120m), z12 (~30m). */
+  /** Choose ideal DEM zoom for current map zoom across ALL of Turkey: z7 (~1km) up to z14 (~7.5m). */
   function chooseDemZoom(mapZoom) {
-    if (mapZoom >= 10.0) return 12; // ~30 m!
-    if (mapZoom >= 8.2) return 10;  // ~120 m
+    if (mapZoom >= 12.6) return 14; // ~7.5 m native DEM!
+    if (mapZoom >= 11.2) return 13; // ~15 m native DEM
+    if (mapZoom >= 9.6)  return 12; // ~30 m native DEM
+    if (mapZoom >= 8.0)  return 10; // ~120 m DEM
     return 7;                       // ~1 km Türkiye geneli
   }
 
@@ -332,9 +335,11 @@ window.METFS_ENGINE = (function () {
     const s = bounds.getSouth(), n = bounds.getNorth(), w = bounds.getWest(), e = bounds.getEast();
     let z = chooseDemZoom(mapZoom);
     let list = tilesForBox(z, s, n, w, e);
-    // Guard against huge screens requesting too many z12 tiles at once
+    // Guard against huge screens requesting too many tiles at once
+    if (z === 14 && list.length > 24) { z = 13; list = tilesForBox(z, s, n, w, e); }
+    if (z === 13 && list.length > 28) { z = 12; list = tilesForBox(z, s, n, w, e); }
     if (z === 12 && list.length > 36) { z = 10; list = tilesForBox(z, s, n, w, e); }
-    if (z === 10 && list.length > 36) { z = 7; list = tilesForBox(z, s, n, w, e); }
+    if (z === 10 && list.length > 36) { z = 7;  list = tilesForBox(z, s, n, w, e); }
 
     const needed = list.filter(([x, y]) => !demTiles.has(`${z}/${x}/${y}`));
     if (!needed.length) return { z, loaded: 0 };
@@ -347,6 +352,16 @@ window.METFS_ENGINE = (function () {
     await Promise.all(list.map(([x, y]) => fetchDemTile(7, x, y)));
   }
 
+  function demCatmullRom(p0, p1, p2, p3, t) {
+    const t2 = t * t, t3 = t2 * t;
+    return 0.5 * (
+      (2 * p1) +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+    );
+  }
+
   function sampleDemAtZ(z, lat, lon) {
     const n = (1 << z) * 256;
     const gx = ((lon + 180) / 360) * n - 0.5;
@@ -357,45 +372,58 @@ window.METFS_ENGINE = (function () {
     if (!arr) return NaN;
     const px = x0 & 255, py = y0 & 255;
     const wx = gx - x0, wy = gy - y0;
-    const px1 = Math.min(255, px + 1), py1 = Math.min(255, py + 1);
-    const v00 = arr[py * 256 + px];
-    const v10 = arr[py * 256 + px1];
-    const v01 = arr[py1 * 256 + px];
-    const v11 = arr[py1 * 256 + px1];
+    const px1 = px < 255 ? px + 1 : 255, py1 = py < 255 ? py + 1 : 255;
+    const r1 = py << 8, r2 = py1 << 8;
+    const v00 = arr[r1 + px], v10 = arr[r1 + px1];
+    const v01 = arr[r2 + px], v11 = arr[r2 + px1];
+    // Preserve exact bilinear coastline when straddling sea level (<= 0.5 m)
+    const min4 = Math.min(v00, v10, v01, v11);
+    const max4 = Math.max(v00, v10, v01, v11);
+    if (z >= 10 && px >= 1 && px <= 253 && py >= 1 && py <= 253 && !(min4 <= 0.5 && max4 > 0.5)) {
+      const r0 = (py - 1) << 8, r3 = (py + 2) << 8;
+      const q0 = demCatmullRom(arr[r0 + px - 1], arr[r0 + px], arr[r0 + px + 1], arr[r0 + px + 2], wx);
+      const q1 = demCatmullRom(arr[r1 + px - 1], v00, v10, arr[r1 + px + 2], wx);
+      const q2 = demCatmullRom(arr[r2 + px - 1], v01, v11, arr[r2 + px + 2], wx);
+      const q3 = demCatmullRom(arr[r3 + px - 1], arr[r3 + px], arr[r3 + px + 1], arr[r3 + px + 2], wx);
+      const cr = demCatmullRom(q0, q1, q2, q3, wy);
+      const margin = (max4 - min4) * 0.15;
+      return Math.max(min4 - margin, Math.min(max4 + margin, cr));
+    }
     return (v00 * (1 - wx) + v10 * wx) * (1 - wy) + (v01 * (1 - wx) + v11 * wx) * wy;
   }
 
-  /** Fast synchronous 1 cm interpolated elevation lookup (z12 -> z10 -> z7; <=0.5 is sea). */
-  function sampleDemSync(lat, lon, preferZ = 12) {
-    if (preferZ >= 12) {
-      const v12 = sampleDemAtZ(12, lat, lon);
-      if (!Number.isNaN(v12)) return v12;
-    }
-    if (preferZ >= 10) {
-      const v10 = sampleDemAtZ(10, lat, lon);
-      if (!Number.isNaN(v10)) return v10;
-    }
+  /** Fast synchronous 1 cm interpolated elevation lookup (z14 -> z13 -> z12 -> z10 -> z7; <=0.5 is sea). */
+  function sampleDemSync(lat, lon, preferZ = 14) {
+    if (preferZ >= 14) { const v14 = sampleDemAtZ(14, lat, lon); if (!Number.isNaN(v14)) return v14; }
+    if (preferZ >= 13) { const v13 = sampleDemAtZ(13, lat, lon); if (!Number.isNaN(v13)) return v13; }
+    if (preferZ >= 12) { const v12 = sampleDemAtZ(12, lat, lon); if (!Number.isNaN(v12)) return v12; }
+    if (preferZ >= 10) { const v10 = sampleDemAtZ(10, lat, lon); if (!Number.isNaN(v10)) return v10; }
     return sampleDemAtZ(7, lat, lon);
   }
 
   /**
-   * Zero-GC ultra-fast row-vectorized DEM + 2D terrain slope sampler (zero trig per pixel!).
-   * Outputs 1 cm bilinear elevation (outZ) + east-west slope (outSlopeX) + north-south slope (outSlopeY).
+   * Zero-GC ultra-fast row-vectorized DEM + scale-invariant C0 2D terrain slope sampler.
+   * Uses Catmull-Rom C1 elevation (bilinear on shorelines) and central-difference physical slopes
+   * normalized to 30 m reference step so physics stay 100% consistent across z7/z10/z12/z13/z14!
    */
   const _rowScratch = [
-    { z: 12, n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null },
-    { z: 10, n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null },
-    { z: 7,  n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null }
+    { z: 14, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
+    { z: 13, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
+    { z: 12, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
+    { z: 10, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
+    { z: 7,  n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null }
   ];
 
   function sampleDemRow(preferZ, lat, lons, outZ, outSlopeY, outSlopeX) {
     const cw = lons.length;
     const my = mercY(lat);
-    const startK = preferZ >= 12 ? 0 : (preferZ >= 10 ? 1 : 2);
+    const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+    const startK = preferZ >= 14 ? 0 : (preferZ >= 13 ? 1 : (preferZ >= 12 ? 2 : (preferZ >= 10 ? 3 : 4)));
 
-    for (let k = startK; k < 3; k++) {
+    for (let k = startK; k < 5; k++) {
       const ri = _rowScratch[k];
-      const n = (1 << ri.z) * 256;
+      const scale = 1 << ri.z;
+      const n = scale * 256;
       const gy = my * n - 0.5;
       const y0 = Math.floor(gy);
       ri.n = n;
@@ -403,15 +431,20 @@ window.METFS_ENGINE = (function () {
       ri.py = y0 & 255;
       ri.py1 = ri.py < 255 ? ri.py + 1 : 255;
       ri.wy = gy - y0;
+      // Physical normalization: meters-per-DEM-pixel -> standardized meters per 30 m step
+      const metersPerPx = (156543.03392 * cosLat) / scale;
+      ri.slopeScale = 30.0 / metersPerPx;
       ri.lastTx = -999999;
       ri.arr = null;
     }
+
+    const needSlope = Boolean(outSlopeY || outSlopeX);
 
     for (let i = 0; i < cw; i++) {
       const lonFrac = (lons[i] + 180) * (1 / 360);
       let val = NaN, sx = 0, sy = 0;
 
-      for (let k = startK; k < 3; k++) {
+      for (let k = startK; k < 5; k++) {
         const ri = _rowScratch[k];
         const gx = lonFrac * ri.n - 0.5;
         const x0 = Math.floor(gx);
@@ -425,17 +458,56 @@ window.METFS_ENGINE = (function () {
         const px = x0 & 255;
         const px1 = px < 255 ? px + 1 : 255;
         const wx = gx - x0;
-        const r0 = ri.py << 8;
-        const r1 = ri.py1 << 8;
-        const v00 = arr[r0 + px];
-        const v10 = arr[r0 + px1];
-        const v01 = arr[r1 + px];
-        const v11 = arr[r1 + px1];
-        const top = v00 + (v10 - v00) * wx;
-        const bot = v01 + (v11 - v01) * wx;
-        val = top + (bot - top) * ri.wy;
-        sy = top - bot; // positive = south-facing slope (dz/dy < 0 => higher to North)
-        sx = (v10 - v00) + ((v11 - v01) - (v10 - v00)) * ri.wy; // positive = rising to East
+        const wy = ri.wy;
+        const r1 = ri.py << 8;
+        const r2 = ri.py1 << 8;
+        const v00 = arr[r1 + px];
+        const v10 = arr[r1 + px1];
+        const v01 = arr[r2 + px];
+        const v11 = arr[r2 + px1];
+        const min4 = Math.min(v00, v10, v01, v11);
+        const max4 = Math.max(v00, v10, v01, v11);
+
+        // C1 Catmull-Rom smooth elevation on land/sea interiors; exact bilinear across coastlines
+        if (ri.z >= 10 && px >= 1 && px <= 253 && ri.py >= 1 && ri.py <= 253 && !(min4 <= 0.5 && max4 > 0.5)) {
+          const r0 = r1 - 256;
+          const r3 = r2 + 256;
+          const q0 = demCatmullRom(arr[r0 + px - 1], arr[r0 + px], arr[r0 + px + 1], arr[r0 + px + 2], wx);
+          const q1 = demCatmullRom(arr[r1 + px - 1], v00, v10, arr[r1 + px + 2], wx);
+          const q2 = demCatmullRom(arr[r2 + px - 1], v01, v11, arr[r2 + px + 2], wx);
+          const q3 = demCatmullRom(arr[r3 + px - 1], arr[r3 + px], arr[r3 + px + 1], arr[r3 + px + 2], wx);
+          const cr = demCatmullRom(q0, q1, q2, q3, wy);
+          const margin = (max4 - min4) * 0.15;
+          val = cr < min4 - margin ? (min4 - margin) : (cr > max4 + margin ? (max4 + margin) : cr);
+        } else {
+          const top = v00 + (v10 - v00) * wx;
+          const bot = v01 + (v11 - v01) * wx;
+          val = top + (bot - top) * wy;
+        }
+
+        // Smooth C0 bilinearly-interpolated central-difference gradients (zero DEM-cell seam steps!)
+        if (needSlope) {
+          const pm = px > 0 ? px - 1 : 0;
+          const pp = px1 < 255 ? px1 + 1 : 255;
+          const rm = ri.py > 0 ? r1 - 256 : r1;
+          const rp = ri.py1 < 255 ? r2 + 256 : r2;
+          const invX0 = px > 0 ? 0.5 : 1.0;
+          const invX1 = px1 < 255 ? 0.5 : 1.0;
+          const invY0 = ri.py > 0 ? 0.5 : 1.0;
+          const invY1 = ri.py1 < 255 ? 0.5 : 1.0;
+
+          const sx00 = (v10 - arr[r1 + pm]) * invX0;
+          const sx10 = (arr[r1 + pp] - v00) * invX1;
+          const sx01 = (v11 - arr[r2 + pm]) * invX0;
+          const sx11 = (arr[r2 + pp] - v01) * invX1;
+          sx = ((sx00 + (sx10 - sx00) * wx) * (1 - wy) + (sx01 + (sx11 - sx01) * wx) * wy) * ri.slopeScale;
+
+          const sy00 = (arr[rm + px] - v01) * invY0;
+          const sy10 = (arr[rm + px1] - v11) * invY0;
+          const sy01 = (v00 - arr[rp + px]) * invY1;
+          const sy11 = (v10 - arr[rp + px1]) * invY1;
+          sy = ((sy00 + (sy10 - sy00) * wx) * (1 - wy) + (sy01 + (sy11 - sy01) * wx) * wy) * ri.slopeScale;
+        }
         break;
       }
       outZ[i] = val;
@@ -445,11 +517,16 @@ window.METFS_ENGINE = (function () {
   }
 
   async function sampleElevationM(lat, lon) {
-    const z = 12;
-    const scale = 1 << z;
-    const tx = Math.floor(((lon + 180) / 360) * scale);
-    const ty = Math.floor(mercY(lat) * scale);
-    await fetchDemTile(z, tx, ty);
+    for (const z of [14, 12]) {
+      const scale = 1 << z;
+      const tx = Math.floor(((lon + 180) / 360) * scale);
+      const ty = Math.floor(mercY(lat) * scale);
+      const arr = await fetchDemTile(z, tx, ty);
+      if (arr) {
+        const v = sampleDemSync(lat, lon, z);
+        if (!Number.isNaN(v)) return Math.max(0, Math.round(v));
+      }
+    }
     const v = sampleDemSync(lat, lon, 12);
     return Number.isNaN(v) ? null : Math.max(0, Math.round(v));
   }
@@ -809,6 +886,7 @@ window.METFS_ENGINE = (function () {
       RAIN_24H: new Float32Array(n),
       SNOW_DEPTH: new Float32Array(n),
       SNOW_ELEV: new Float32Array(n),
+      SNOW_W: new Float32Array(n),
       SST: new Float32Array(n),
       MSLP: new Float32Array(n),
       PRESSURE: new Float32Array(n),
@@ -887,7 +965,7 @@ window.METFS_ENGINE = (function () {
     }
 
     const isWide = (domain.LON_MAX - domain.LON_MIN) > 5;
-    const radiusDeg = isWide ? 0.42 : 0.16;
+    const radiusDeg = isWide ? 0.30 : 0.14;
     const inv2R2 = 1 / (2 * radiusDeg * radiusDeg);
     const liveRadiusDeg = isWide ? 0.13 : 0.08;
     const inv2LiveR2 = 1 / (2 * liveRadiusDeg * liveRadiusDeg);
@@ -905,7 +983,7 @@ window.METFS_ENGINE = (function () {
         let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, pSum = 0, elSum = 0;
         let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
         let liveW = 0, liveSum = 0;
-        let snW = 0, snSum = 0, snMinElev = 9999;
+        let snW = 0, snSum = 0, snElevSum = 0;
         let sstW = 0, sstSum = 0;
 
         for (let dy = -searchCells; dy <= searchCells; dy++) {
@@ -935,7 +1013,7 @@ window.METFS_ENGINE = (function () {
                 const sw = Math.exp(-d2 / (2 * 0.16 * 0.16));
                 snW += sw;
                 snSum += o.sn * sw;
-                if (o.el < snMinElev) snMinElev = o.el;
+                snElevSum += o.el * sw;
               }
               if (o.sst != null) { sstW += wgt; sstSum += o.sst * wgt; }
             }
@@ -977,7 +1055,8 @@ window.METFS_ENGINE = (function () {
         grid.RAIN_1H[idx] = p1Sum / wSum;
         grid.RAIN_24H[idx] = p24Sum / wSum;
         grid.SNOW_DEPTH[idx] = snW > 0.02 ? (snSum / snW) : 0;
-        grid.SNOW_ELEV[idx] = snW > 0.02 ? snMinElev : 9999;
+        grid.SNOW_W[idx] = snW > 0.02 ? snW : 0;
+        grid.SNOW_ELEV[idx] = snW > 0.02 ? snElevSum : 0;
         grid.FOG[idx] = visSum / wSum;
         grid.CLOUD_COVER[idx] = Math.min(100, Math.max(0, cldSum / wSum));
         grid.PRESSURE_TEND[idx] = 0;
@@ -1122,10 +1201,11 @@ window.METFS_ENGINE = (function () {
       return Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
     }
 
-    // 7. 1 cm Wind Speed (Jackson-Hunt ridge speed-up + marine low-roughness log profile)
+    // 7. 1 cm Wind Speed (Jackson-Hunt ridge speed-up with physical slope + marine log profile)
     const baseElev = S('ELEV') || 0;
-    const ridgeBoost = isSea ? 0 : Math.min(0.28, slopeMag * 0.006);
-    const topoFactor = isSea ? 1.24 : Math.max(0.68, Math.min(1.75, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
+    // slopeMag is standardized in meters per 30 m step (tan(alpha) = slopeMag / 30)
+    const ridgeBoost = isSea ? 0 : Math.min(0.32, (slopeMag / 30) * 0.95);
+    const topoFactor = isSea ? 1.24 : Math.max(0.68, Math.min(1.78, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
     const wKmh = wBase * topoFactor;
     if (paramId === 'WIND_SPEED') return wKmh;
 
@@ -1133,7 +1213,11 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'WIND_CHILL') return calcWindChill(tC, wKmh);
     if (paramId === 'WBGT') return calcWbgt(tC, rh);
 
-    const twC = calcWetBulb(tC, rh);
+    // Pressure-aware 1 cm Wet-Bulb (accounts for enhanced evaporative cooling on high Anatolian plateaus)
+    const mslpForTw = S('MSLP') || 1015;
+    const pSurf = mslpForTw * Math.pow(Math.max(0.1, 1 - (0.0065 * z) / Math.max(220, tSl + 273.15)), 5.25588);
+    const twRaw = calcWetBulb(tC, rh);
+    const twC = Math.max(tdC, Math.min(tC, twRaw - Math.max(0, tC - tdC) * Math.max(0, 1 - pSurf / 1013.25) * 0.22));
     if (paramId === 'WET_BULB') return twC;
 
     // 8. 1 cm Cloud Cover (Sundqvist 1978 RH-cloud + 1 cm orographic lift/foehn + Random-Maximum Overlap)
@@ -1174,8 +1258,6 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'ROAD_TEMP') return roadT;
 
     // 11. 1 cm Precipitation & HD Regional MAX Radar (NOW) vs Phased Simulated Radar (Forecast)
-    const mslpLocal = S('MSLP') || 1015;
-    const pSurf = mslpLocal * Math.pow(Math.max(0.1, 1 - (0.0065 * z) / Math.max(220, tSl + 273.15)), 5.25588);
     // Clausius-Clapeyron vapor pressure & specific humidity qv (g/kg)
     const esTd = 6.1094 * Math.exp((17.625 * tdC) / (243.04 + tdC));
     const qv = (622 * esTd) / Math.max(300, pSurf);
@@ -1276,14 +1358,15 @@ window.METFS_ENGINE = (function () {
     }
     if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') return snowRate;
 
-    // 16. 1 cm Snow Depth / Accumulation (snow-line QC + aspect retention)
+    // 16. 1 cm Snow Depth / Accumulation (smooth ratio snow-line QC + aspect retention — zero grid seams!)
     let snowDepth = 0;
     const baseSn = S(isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH') || 0;
     if (!isSea && baseSn >= 0.5 && tC <= 4.2) {
       if (!isForecast) {
-        const snElev = S('SNOW_ELEV');
-        if (!Number.isFinite(snElev) || snElev >= 9000 || z >= snElev - 180) {
-          const elevGain = Number.isFinite(snElev) && snElev < 9000 ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
+        const snWVal = S('SNOW_W') || 0;
+        const snElev = snWVal > 0.01 ? (S('SNOW_ELEV') / snWVal) : NaN;
+        if (!Number.isFinite(snElev) || z >= snElev - 200) {
+          const elevGain = Number.isFinite(snElev) ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
           snowDepth = Math.max(0, baseSn * elevGain * (1 - aspectAdj * 0.25));
         }
       } else {
@@ -1336,10 +1419,10 @@ window.METFS_ENGINE = (function () {
       payload = await fetchOpenMeteoFallbackNow();
     }
 
-    if (onProgress) onProgress(0.6);
-    const trGrid = buildNowGrid(payload.obs, TURKEY, 160, 84);
+    if (onProgress) onProgress(0.55);
+    const trGrid = buildNowGrid(payload.obs, TURKEY, 220, 116);
     if (onProgress) onProgress(0.78);
-    const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 110, 84);
+    const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 116, 88);
     const radarSites = payload.radars || ['ist', 'brs', 'blk'];
     await Promise.all([demProm, loadRegionalRadars(radarSites, payload.updatedEpochSec || Date.now())]);
     if (onProgress) onProgress(1.0);
@@ -1530,6 +1613,13 @@ window.METFS_ENGINE = (function () {
     return g;
   }
 
+  function sampleDemPointWithSlope(lat, lon, preferZ = 14) {
+    const lons = [lon];
+    const zArr = new Float32Array(1), syArr = new Float32Array(1), sxArr = new Float32Array(1);
+    sampleDemRow(preferZ, lat, lons, zArr, syArr, sxArr);
+    return { zRaw: zArr[0], slopeY: syArr[0], slopeX: sxArr[0] };
+  }
+
   async function buildPointReadout(lat, lon, state) {
     const demElev = await sampleElevationM(lat, lon);
     const isNow = state.isNow;
@@ -1538,18 +1628,20 @@ window.METFS_ENGINE = (function () {
           ? state.nowData.marmaraGrid : state.nowData.trGrid)
       : state.activeGrid;
 
-    const zRaw = demElev != null ? demElev : sampleDemSync(lat, lon, 12);
+    const ptDem = sampleDemPointWithSlope(lat, lon, 14);
+    const zRaw = !Number.isNaN(ptDem.zRaw) ? ptDem.zRaw : (demElev != null ? demElev : NaN);
+    const slopeY = ptDem.slopeY || 0, slopeX = ptDem.slopeX || 0;
     const elevM = Number.isNaN(zRaw) ? Math.round(sampleGrid(g, 'ELEV', lat, lon) || 0) : Math.max(0, Math.round(zRaw));
 
-    const tempC = eval1cmParam(g, 'TEMPERATURE', lat, lon, zRaw, !isNow);
-    const dewpointC = eval1cmParam(g, 'DEWPOINT', lat, lon, zRaw, !isNow);
-    const humidityPct = eval1cmParam(g, 'HUMIDITY', lat, lon, zRaw, !isNow);
-    const wetBulbC = eval1cmParam(g, 'WET_BULB', lat, lon, zRaw, !isNow);
-    const windSpeedKmh = eval1cmParam(g, 'WIND_SPEED', lat, lon, zRaw, !isNow);
-    const feelsLikeC = eval1cmParam(g, 'FEELS_LIKE', lat, lon, zRaw, !isNow);
-    const cloudPct = eval1cmParam(g, 'CLOUD_COVER', lat, lon, zRaw, !isNow);
-    const precipMmH = eval1cmParam(g, 'PRECIPITATION', lat, lon, zRaw, !isNow);
-    const precipTypeCode = eval1cmParam(g, 'PRECIP_TYPE', lat, lon, zRaw, !isNow);
+    const tempC = eval1cmParam(g, 'TEMPERATURE', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const dewpointC = eval1cmParam(g, 'DEWPOINT', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const humidityPct = eval1cmParam(g, 'HUMIDITY', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const wetBulbC = eval1cmParam(g, 'WET_BULB', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const windSpeedKmh = eval1cmParam(g, 'WIND_SPEED', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const feelsLikeC = eval1cmParam(g, 'FEELS_LIKE', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const cloudPct = eval1cmParam(g, 'CLOUD_COVER', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const precipMmH = eval1cmParam(g, 'PRECIPITATION', lat, lon, zRaw, !isNow, slopeY, slopeX);
+    const precipTypeCode = eval1cmParam(g, 'PRECIP_TYPE', lat, lon, zRaw, !isNow, slopeY, slopeX);
     const u = sampleGrid(g, 'WIND_U', lat, lon) || 0;
     const v = sampleGrid(g, 'WIND_V', lat, lon) || 0;
     const windDirDeg = ((Math.atan2(-u, -v) * 180) / Math.PI + 360) % 360;
@@ -1561,21 +1653,22 @@ window.METFS_ENGINE = (function () {
       windSpeedKmh,
       windGustKmh: isNow ? windSpeedKmh * 1.45 : (sampleGrid(g, 'WIND_GUST', lat, lon) || windSpeedKmh * 1.4),
       windDirDeg, precipMmH, precipTypeCode,
-      snow1hCm: eval1cmParam(g, 'SNOW_1H', lat, lon, zRaw, !isNow) || 0,
-      snowAccumCm: eval1cmParam(g, isNow ? 'SNOW_DEPTH' : 'SNOW_ACCUM', lat, lon, zRaw, !isNow) || 0,
+      snow1hCm: eval1cmParam(g, 'SNOW_1H', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
+      snowAccumCm: eval1cmParam(g, isNow ? 'SNOW_DEPTH' : 'SNOW_ACCUM', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
       wetBulbC,
-      lightningFlKm2H: eval1cmParam(g, 'LIGHTNING', lat, lon, zRaw, !isNow) || 0,
-      visibilityM: eval1cmParam(g, 'FOG', lat, lon, zRaw, !isNow) || 20000,
-      radarDbz: eval1cmParam(g, 'RADAR', lat, lon, zRaw, !isNow) || -30,
-      irTbC: eval1cmParam(g, 'SAT_IR', lat, lon, zRaw, !isNow) || 0,
-      visReflPct: eval1cmParam(g, 'SAT_VIS', lat, lon, zRaw, !isNow) || 0,
-      mslpHpa: isNow ? sampleGrid(g, 'MSLP', lat, lon) : NaN,
+      lightningFlKm2H: eval1cmParam(g, 'LIGHTNING', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
+      visibilityM: eval1cmParam(g, 'FOG', lat, lon, zRaw, !isNow, slopeY, slopeX) || 20000,
+      radarDbz: eval1cmParam(g, 'RADAR', lat, lon, zRaw, !isNow, slopeY, slopeX) || -30,
+      irTbC: eval1cmParam(g, 'SAT_IR', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
+      visReflPct: eval1cmParam(g, 'SAT_VIS', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
+      mslpHpa: sampleGrid(g, 'MSLP', lat, lon),
+      sfcPressureHpa: eval1cmParam(g, 'PRESSURE', lat, lon, zRaw, !isNow, slopeY, slopeX),
       pTend3h: isNow ? (sampleGrid(g, 'PRESSURE_TEND', lat, lon) || 0) : NaN,
-      cloudBaseM: isNow ? eval1cmParam(g, 'CLOUD_BASE', lat, lon, zRaw, false) : NaN,
-      icingPct: isNow ? eval1cmParam(g, 'ICING', lat, lon, zRaw, false) : NaN,
-      rain1h: isNow ? (eval1cmParam(g, 'RAIN_1H', lat, lon, zRaw, false) || 0) : 0,
-      rain24h: isNow ? (eval1cmParam(g, 'RAIN_24H', lat, lon, zRaw, false) || 0) : 0,
-      freezingLevelM: isNow ? eval1cmParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, false) : NaN
+      cloudBaseM: eval1cmParam(g, 'CLOUD_BASE', lat, lon, zRaw, !isNow, slopeY, slopeX),
+      icingPct: eval1cmParam(g, 'ICING', lat, lon, zRaw, !isNow, slopeY, slopeX),
+      rain1h: isNow ? (eval1cmParam(g, 'RAIN_1H', lat, lon, zRaw, false, slopeY, slopeX) || 0) : 0,
+      rain24h: isNow ? (eval1cmParam(g, 'RAIN_24H', lat, lon, zRaw, false, slopeY, slopeX) || 0) : 0,
+      freezingLevelM: eval1cmParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, !isNow, slopeY, slopeX)
     };
   }
 
@@ -1617,10 +1710,72 @@ window.METFS_ENGINE = (function () {
     };
   }
 
-  const SKEWT_LEVELS = [1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200];
+  // ========================================================================
+  // FULL SKEW-T LOG-P THERMODYNAMIC & KINEMATIC ENGINE (1:1 port of SkewTCore.kt)
+  // Bolton (1980) LCL/theta-e, RK4 pseudo-adiabatic ascent, Newton wet-bulb,
+  // SB/ML/MU parcels, DCAPE, Bunkers RM/LM, SRH, Bulk Shear, EHI/SCP/STP, DGZ, Clouds
+  // ========================================================================
+  const SKEWT_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100];
+  const AT_G = 9.80665, AT_RD = 287.04, AT_CP = 1005.7, AT_LV = 2.501e6, AT_EPS = 0.622, AT_KAPPA = 0.2857, MS_TO_KT = 1.943844;
+
+  function atEsHpa(tK) {
+    const tc = tK - 273.15;
+    return 6.112 * Math.exp((17.67 * tc) / (tc + 243.5));
+  }
+  function atEsIce(tK) {
+    const tc = tK - 273.15;
+    return 6.112 * Math.exp((22.46 * tc) / (tc + 272.62));
+  }
+  function atWs(tK, pHpa) {
+    const e = Math.min(atEsHpa(tK), pHpa * 0.5);
+    return (AT_EPS * e) / Math.max(1e-3, pHpa - e);
+  }
+  function atTdFromE(e) {
+    const l = Math.log(Math.max(e, 1e-4) / 6.112);
+    return (243.5 * l) / (17.67 - l) + 273.15;
+  }
+  function atVirtualT(tK, w) { return tK * (1 + 0.61 * w); }
+  function atLclTemp(tK, tdK) {
+    return 1 / (1 / Math.max(1, tdK - 56) + Math.log(Math.max(1e-4, tK / tdK)) / 800) + 56;
+  }
+  function atThetaE(tK, tdK, pHpa) {
+    const w = atWs(tdK, pHpa);
+    const tl = atLclTemp(tK, tdK);
+    const th = tK * Math.pow(1000 / pHpa, 0.2854 * (1 - 0.28 * w));
+    return th * Math.exp((3.376 / tl - 0.00254) * w * 1000 * (1 + 0.81 * w));
+  }
+  function atMoistDtDp(tK, pHpa) {
+    const w = atWs(tK, pHpa);
+    const num = AT_RD * tK + AT_LV * w;
+    const den = AT_CP + (AT_LV * AT_LV * w * AT_EPS) / (AT_RD * tK * tK);
+    return num / (den * pHpa);
+  }
+  function atRk4Moist(t, p, pN) {
+    const h = pN - p;
+    const k1 = atMoistDtDp(t, p);
+    const k2 = atMoistDtDp(t + 0.5 * h * k1, p + 0.5 * h);
+    const k3 = atMoistDtDp(t + 0.5 * h * k2, p + 0.5 * h);
+    const k4 = atMoistDtDp(t + h * k3, pN);
+    return t + (h / 6) * (k1 + 2 * k2 + 2 * k3 + k4);
+  }
+  function atWetBulbK(tK, tdK, pHpa) {
+    const w = atWs(tdK, pHpa);
+    let tw = tdK + 0.4 * (tK - tdK);
+    const lvCp = AT_LV / AT_CP;
+    for (let it = 0; it < 10; it++) {
+      const f = tw - tK + lvCp * (atWs(tw, pHpa) - w);
+      const d = 1 + lvCp * (atWs(tw + 0.05, pHpa) - atWs(tw - 0.05, pHpa)) / 0.1;
+      tw -= f / d;
+    }
+    return Math.max(tdK - 0.01, Math.min(tK + 0.01, tw));
+  }
 
   async function fetchSkewTProfile(lat, lon) {
-    const vars = ['cape', 'freezing_level_height'];
+    const vars = [
+      'temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'surface_pressure',
+      'wind_speed_10m', 'wind_direction_10m', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
+      'cape', 'freezing_level_height'
+    ];
     for (const p of SKEWT_LEVELS) {
       vars.push(`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `wind_speed_${p}hPa`, `wind_direction_${p}hPa`, `geopotential_height_${p}hPa`);
     }
@@ -1630,6 +1785,421 @@ window.METFS_ENGINE = (function () {
     return await res.json();
   }
 
+  function computeSkewTSounding(profileJson, hourIdx, elevOverrideM) {
+    const h = profileJson.hourly;
+    const rawElev = Number.isFinite(elevOverrideM) ? elevOverrideM : (profileJson.elevation || 0);
+    const elev = Math.max(0, rawElev);
+
+    const rawL = [];
+    for (const p of SKEWT_LEVELS) {
+      const tc = h[`temperature_${p}hPa`]?.[hourIdx];
+      const rh = h[`relative_humidity_${p}hPa`]?.[hourIdx];
+      const wsKmh = h[`wind_speed_${p}hPa`]?.[hourIdx] ?? 0;
+      const wd = h[`wind_direction_${p}hPa`]?.[hourIdx] ?? 0;
+      const gh = h[`geopotential_height_${p}hPa`]?.[hourIdx];
+      if (tc != null && rh != null && gh != null) {
+        const rad = (wd * Math.PI) / 180;
+        const wMs = wsKmh / 3.6;
+        rawL.push({ p, tK: tc + 273.15, rh: Math.max(1, Math.min(100, rh)), gh, u: -wMs * Math.sin(rad), v: -wMs * Math.cos(rad) });
+      }
+    }
+    if (rawL.length < 3) return null;
+
+    // Surface values anchored to 1 cm DEM elevation
+    const t2C = h.temperature_2m?.[hourIdx];
+    const td2C = h.dew_point_2m?.[hourIdx];
+    const rh2 = h.relative_humidity_2m?.[hourIdx] ?? 65;
+    const pSfcApi = h.surface_pressure?.[hourIdx];
+    const w10Ms = (h.wind_speed_10m?.[hourIdx] ?? 5) / 3.6;
+    const wd10Rad = ((h.wind_direction_10m?.[hourIdx] ?? 0) * Math.PI) / 180;
+    const u10 = -w10Ms * Math.sin(wd10Rad), v10 = -w10Ms * Math.cos(wd10Rad);
+
+    let psfc = pSfcApi;
+    if (psfc == null || !Number.isFinite(psfc)) {
+      if (elev <= rawL[0].gh) {
+        const tm = 0.5 * ((t2C != null ? t2C + 273.15 : rawL[0].tK) + rawL[0].tK);
+        psfc = rawL[0].p * Math.exp((AT_G * (rawL[0].gh - elev)) / (AT_RD * tm));
+      } else {
+        let k = 0;
+        while (k < rawL.length - 2 && rawL[k + 1].gh <= elev) k++;
+        const f = Math.max(0, Math.min(1, (elev - rawL[k].gh) / Math.max(1, rawL[k + 1].gh - rawL[k].gh)));
+        psfc = Math.exp(Math.log(rawL[k].p) + f * (Math.log(rawL[k + 1].p) - Math.log(rawL[k].p)));
+      }
+    }
+    const t2K = t2C != null ? t2C + 273.15 : rawL[0].tK;
+    const td2K = Math.min(t2K, (td2C != null ? td2C : calcDewpoint(t2K - 273.15, rh2)) + 273.15);
+
+    const lp = [psfc], lt = [t2K], le = [atEsHpa(td2K)], lu = [u10], lv = [v10];
+    for (const lvItem of rawL) {
+      if (lvItem.p < psfc - 2 && lvItem.gh > elev + 5) {
+        lp.push(lvItem.p); lt.push(lvItem.tK);
+        le.push(atEsHpa(lvItem.tK) * (lvItem.rh / 100));
+        lu.push(lvItem.u); lv.push(lvItem.v);
+      }
+    }
+    const nm = lp.length;
+    if (nm < 3) return null;
+
+    // Fine 5 hPa sounding grid from psfc to 100 hPa
+    const DP = 5;
+    const pArr = [psfc];
+    let pg = Math.floor(psfc / DP) * DP;
+    if (pg >= psfc - 1) pg -= DP;
+    while (pg >= 100) { pArr.push(pg); pg -= DP; }
+    const n = pArr.length;
+    const p = new Float32Array(pArr);
+    const tK = new Float32Array(n), tdK = new Float32Array(n), u = new Float32Array(n), v = new Float32Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const pi = p[i];
+      let k = 0;
+      while (k < nm - 2 && lp[k + 1] > pi) k++;
+      const f = lp[k + 1] === lp[k] ? 0 : (Math.log(pi) - Math.log(lp[k])) / (Math.log(lp[k + 1]) - Math.log(lp[k]));
+      const ff = k === nm - 2 ? f : Math.max(0, Math.min(1, f));
+      tK[i] = lt[k] + ff * (lt[k + 1] - lt[k]);
+      const e = Math.exp(Math.log(Math.max(le[k], 1e-4)) + ff * (Math.log(Math.max(le[k + 1], 1e-4)) - Math.log(Math.max(le[k], 1e-4))));
+      tdK[i] = Math.min(atTdFromE(e), tK[i]);
+      u[i] = lu[k] + ff * (lu[k + 1] - lu[k]);
+      v[i] = lv[k] + ff * (lv[k + 1] - lv[k]);
+    }
+
+    // Hypsometric virtual-temperature heights (m MSL)
+    const z = new Float32Array(n);
+    z[0] = elev;
+    const tve = new Float32Array(n);
+    for (let i = 0; i < n; i++) tve[i] = atVirtualT(tK[i], atWs(tdK[i], p[i]));
+    for (let i = 1; i < n; i++) {
+      z[i] = z[i - 1] + (AT_RD * 0.5 * (tve[i - 1] + tve[i]) / AT_G) * Math.log(p[i - 1] / p[i]);
+    }
+
+    const t = new Float32Array(n), td = new Float32Array(n), tw = new Float32Array(n), twK = new Float32Array(n);
+    const rh = new Float32Array(n), theta = new Float32Array(n), thetaE = new Float32Array(n), mix = new Float32Array(n);
+    const wDir = new Float32Array(n), wKt = new Float32Array(n), wKmh = new Float32Array(n), cloud = new Float32Array(n);
+
+    const hccFrac = Math.max(0, Math.min(1, (h.cloud_cover_high?.[hourIdx] ?? 50) / 100));
+    for (let i = 0; i < n; i++) {
+      t[i] = tK[i] - 273.15;
+      td[i] = tdK[i] - 273.15;
+      twK[i] = atWetBulbK(tK[i], tdK[i], p[i]);
+      tw[i] = twK[i] - 273.15;
+      rh[i] = Math.max(0, Math.min(100, (100 * atEsHpa(tdK[i])) / atEsHpa(tK[i])));
+      theta[i] = tK[i] * Math.pow(1000 / p[i], AT_KAPPA);
+      thetaE[i] = atThetaE(tK[i], tdK[i], p[i]);
+      mix[i] = 1000 * atWs(tdK[i], p[i]);
+      const spd = Math.hypot(u[i], v[i]);
+      wKt[i] = spd * MS_TO_KT;
+      wKmh[i] = spd * 3.6;
+      wDir[i] = ((Math.atan2(-u[i], -v[i]) * 180) / Math.PI + 360) % 360;
+
+      // Sundqvist diagnostic cloud fraction (ice saturation below 0°C)
+      const e = atEsHpa(tdK[i]);
+      const rhEff = tK[i] < 273.15 ? e / atEsIce(tK[i]) : e / atEsHpa(tK[i]);
+      const rc = 0.78;
+      let diag = rhEff > rc ? (1 - Math.sqrt(Math.max(0, Math.min(1, (1 - Math.min(rhEff, 1)) / (1 - rc))))) : 0;
+      if (z[i] - elev > 5500) diag = Math.min(diag, hccFrac + 0.12);
+      cloud[i] = Math.max(0, Math.min(1, diag));
+    }
+
+    function interp(arr, pp) {
+      if (pp >= p[0]) return arr[0];
+      if (pp <= p[n - 1]) return arr[n - 1];
+      let i = 0;
+      while (i < n - 2 && p[i + 1] > pp) i++;
+      const f = Math.max(0, Math.min(1, (Math.log(pp) - Math.log(p[i])) / (Math.log(p[i + 1]) - Math.log(p[i]))));
+      return arr[i] + f * (arr[i + 1] - arr[i]);
+    }
+    function zAtP(pp) { return Number.isNaN(pp) ? NaN : interp(z, pp); }
+    function pAtZ(zz) {
+      if (zz <= z[0]) return p[0];
+      for (let i = 1; i < n; i++) {
+        if (z[i] >= zz) {
+          const f = (zz - z[i - 1]) / Math.max(1e-3, z[i] - z[i - 1]);
+          return Math.exp(Math.log(p[i - 1]) + f * (Math.log(p[i]) - Math.log(p[i - 1])));
+        }
+      }
+      return p[n - 1];
+    }
+
+    // Parcel lifting (SB, ML, MU) with RK4 pseudo-adiabat & virtual-temperature buoyancy
+    function liftParcel(id, name, startI, t0, td0, p0) {
+      const tp = new Float32Array(n); tp.fill(NaN);
+      const buoy = new Float32Array(n);
+      const w0 = atWs(td0, p0);
+      const tL = atLclTemp(t0, td0);
+      const pL = p0 * Math.pow(tL / t0, 1 / AT_KAPPA);
+      let tCur = t0, pCur = p0;
+      for (let i = startI; i < n; i++) {
+        const pi = p[i];
+        let tNew;
+        if (pi >= pL) {
+          tNew = t0 * Math.pow(pi / p0, AT_KAPPA);
+        } else if (pCur > pL) {
+          tNew = atRk4Moist(tL, pL, pi);
+        } else {
+          let tt = tCur, pp = pCur;
+          while (pp - pi > 1e-3) {
+            const pn = Math.max(pi, pp - 5);
+            tt = atRk4Moist(tt, pp, pn);
+            pp = pn;
+          }
+          tNew = tt;
+        }
+        tp[i] = tNew - 273.15;
+        const wp = pi >= pL ? w0 : atWs(tNew, pi);
+        buoy[i] = AT_RD * (atVirtualT(tNew, wp) - tve[i]);
+        tCur = tNew; pCur = pi;
+      }
+      let lfcI = -1;
+      for (let i = startI + 1; i < n; i++) if (p[i] <= pL + 1 && buoy[i] > 0) { lfcI = i; break; }
+      let elI = -1;
+      if (lfcI >= 0) for (let i = n - 1; i >= lfcI; i--) if (buoy[i] > 0) { elI = i; break; }
+      let cape = 0, cin = 0;
+      if (lfcI >= 0 && elI > lfcI) {
+        for (let i = lfcI; i < elI; i++) cape += Math.max(0, 0.5 * (buoy[i] + buoy[i + 1]) * Math.log(p[i] / p[i + 1]));
+        for (let i = startI; i < lfcI; i++) {
+          const b = 0.5 * (buoy[i] + buoy[i + 1]) * Math.log(p[i] / p[i + 1]);
+          if (b < 0) cin += b;
+        }
+      }
+      let lfcP = NaN;
+      if (lfcI > 0) {
+        const b0 = buoy[lfcI - 1], b1 = buoy[lfcI];
+        lfcP = (b0 < 0 && b1 > 0) ? p[lfcI - 1] + (p[lfcI] - p[lfcI - 1]) * (-b0 / (b1 - b0)) : p[lfcI];
+      }
+      let elP = NaN;
+      if (elI >= 0 && elI < n - 1) {
+        const b0 = buoy[elI], b1 = buoy[elI + 1];
+        elP = b1 < 0 ? p[elI] + (p[elI + 1] - p[elI]) * (b0 / (b0 - b1)) : p[elI];
+      } else if (elI === n - 1) elP = p[n - 1];
+
+      let i500 = 0, d500 = Infinity;
+      for (let i = 0; i < n; i++) { const d = Math.abs(p[i] - 500); if (d < d500) { d500 = d; i500 = i; } }
+      const li = (p[0] > 500 && !Number.isNaN(tp[i500])) ? (t[i500] - tp[i500]) : NaN;
+      return {
+        id, name, tC: tp, startP: p0, cape, cin: lfcI >= 0 ? cin : 0,
+        lclP: pL, lfcP, elP,
+        lclZ: zAtP(pL) - elev, lfcZ: zAtP(lfcP) - elev, elZ: zAtP(elP) - elev, li
+      };
+    }
+
+    const sb = liftParcel('sb', 'Yüzey (SB)', 0, tK[0], tdK[0], p[0]);
+
+    // Mixed-layer (lowest 100 hPa)
+    let thSum = 0, wSum = 0, cnt = 0;
+    for (let i = 0; i < n && p[i] >= p[0] - 100; i++) { thSum += theta[i]; wSum += atWs(tdK[i], p[i]); cnt++; }
+    const thM = thSum / Math.max(1, cnt), wM = wSum / Math.max(1, cnt);
+    const tMl = thM * Math.pow(p[0] / 1000, AT_KAPPA);
+    const eMl = (wM * p[0]) / (AT_EPS + wM);
+    const ml = liftParcel('ml', 'Karışık (ML)', 0, tMl, Math.min(atTdFromE(eMl), tMl), p[0]);
+
+    // Most-unstable (lowest 300 hPa max theta-e)
+    let muI = 0;
+    for (let i = 0; i < n && p[i] >= p[0] - 300; i++) { if (thetaE[i] > thetaE[muI]) muI = i; }
+    const mu = liftParcel('mu', 'En Kararsız (MU)', muI, tK[muI], tdK[muI], p[muI]);
+
+    // DCAPE (wet-bulb descent from min theta-e in 100..400 hPa above ground)
+    let minI = 0, minTe = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (p[i] > p[0] - 100) continue;
+      if (p[i] < p[0] - 400) break;
+      if (thetaE[i] < minTe) { minTe = thetaE[i]; minI = i; }
+    }
+    let dcape = 0;
+    if (minI > 0) {
+      let tpD = twK[minI];
+      for (let i = minI; i >= 1; i--) {
+        const tn = atRk4Moist(tpD, p[i], p[i - 1]);
+        const b0 = atVirtualT(tpD, atWs(tpD, p[i])) - tve[i];
+        const b1 = atVirtualT(tn, atWs(tn, p[i - 1])) - tve[i - 1];
+        dcape += Math.max(0, -AT_RD * 0.5 * (b0 + b1) * Math.log(p[i - 1] / p[i]));
+        tpD = tn;
+      }
+    }
+
+    // Critical Thermal Levels: 0°C Freezing, Wet-Bulb 0°C (WBZ), DGZ (-12..-18°C)
+    function crossingUp(arr, thresh) {
+      for (let i = 1; i < n; i++) {
+        if (arr[i - 1] >= thresh && arr[i] < thresh) {
+          const f = (arr[i - 1] - thresh) / Math.max(1e-4, arr[i - 1] - arr[i]);
+          return p[i - 1] + (p[i] - p[i - 1]) * f;
+        }
+      }
+      return arr[0] < thresh ? p[0] : NaN;
+    }
+    const frzP = crossingUp(t, 0);
+    const wbzP = crossingUp(tw, 0);
+    const frzZ = Number.isNaN(frzP) ? NaN : Math.max(0, zAtP(frzP) - elev);
+    const wbzZ = Number.isNaN(wbzP) ? NaN : Math.max(0, zAtP(wbzP) - elev);
+    const dgzBotP = crossingUp(t, -12), dgzTopP = crossingUp(t, -18);
+    let dgzRhSum = 0, dgzCnt = 0;
+    for (let i = 0; i < n; i++) if (t[i] <= -12 && t[i] >= -18) { dgzRhSum += rh[i]; dgzCnt++; }
+    const dgz = {
+      botP: dgzBotP, topP: dgzTopP,
+      botZ: Number.isNaN(dgzBotP) ? NaN : zAtP(dgzBotP) - elev,
+      topZ: Number.isNaN(dgzTopP) ? NaN : zAtP(dgzTopP) - elev,
+      meanRh: dgzCnt > 0 ? dgzRhSum / dgzCnt : NaN
+    };
+
+    // Cloud Layers & Temperature Inversions
+    const cloudLayers = [];
+    for (let i = 0, b = -1, mx = 0; i <= n; i++) {
+      const c = i < n ? cloud[i] : 0;
+      if (c >= 0.15) { if (b < 0) { b = i; mx = 0; } if (c > mx) mx = c; }
+      else if (b >= 0) {
+        const tI = i - 1;
+        if (z[tI] - z[b] >= 60) cloudLayers.push({ baseZ: z[b] - elev, topZ: z[tI] - elev, baseP: p[b], topP: p[tI], maxF: mx });
+        b = -1;
+      }
+    }
+    const inversions = [];
+    for (let i = 1, b = -1; i < n; i++) {
+      if (z[i] - elev > 6000) break;
+      if (t[i] > t[i - 1] + 0.05) { if (b < 0) b = i - 1; }
+      else if (b >= 0) {
+        const dt = t[i - 1] - t[b];
+        if (dt >= 0.8) inversions.push({ baseZ: z[b] - elev, topZ: z[i - 1] - elev, dt, topT: t[i - 1] });
+        b = -1;
+      }
+    }
+
+    // Kinematics: Bunkers Right-Mover / Left-Mover, SRH 0-1 & 0-3, Bulk Shear 0-1 / 0-3 / 0-6
+    function meanWind(z0, z1) {
+      let su = 0, sv = 0, c = 0;
+      for (let i = 0; i < n; i++) { const agl = z[i] - elev; if (agl >= z0 && agl <= z1) { su += u[i]; sv += v[i]; c++; } }
+      return c === 0 ? [u[0], v[0]] : [su / c, sv / c];
+    }
+    function windAtAgl(agl) { const pp = pAtZ(elev + agl); return [interp(u, pp), interp(v, pp)]; }
+    const mean06 = meanWind(0, 6000);
+    const lowW = meanWind(0, 500), highW = meanWind(5500, 6000);
+    const shx = highW[0] - lowW[0], shy = highW[1] - lowW[1];
+    const shm = Math.max(0.1, Math.hypot(shx, shy));
+    const cxRM = mean06[0] + (7.5 * shy) / shm, cyRM = mean06[1] - (7.5 * shx) / shm;
+    const cxLM = mean06[0] - (7.5 * shy) / shm, cyLM = mean06[1] + (7.5 * shx) / shm;
+
+    function calcSrh(topAgl, cx, cy) {
+      let s = 0, prevU = u[0] - cx, prevV = v[0] - cy;
+      for (let i = 1; i < n; i++) {
+        if (z[i] - elev > topAgl) break;
+        const cu = u[i] - cx, cv = v[i] - cy;
+        s += cu * prevV - prevU * cv;
+        prevU = cu; prevV = cv;
+      }
+      return s;
+    }
+    const srh1 = calcSrh(1000, cxRM, cyRM), srh3 = calcSrh(3000, cxRM, cyRM);
+    const w1 = windAtAgl(1000), w3 = windAtAgl(3000), w6 = windAtAgl(6000);
+    const shear1Ms = Math.hypot(w1[0] - u[0], w1[1] - v[0]);
+    const shear3Ms = Math.hypot(w3[0] - u[0], w3[1] - v[0]);
+    const shear6Ms = Math.hypot(w6[0] - u[0], w6[1] - v[0]);
+    const stormDir = ((Math.atan2(-cxRM, -cyRM) * 180) / Math.PI + 360) % 360;
+    const stormKt = Math.hypot(cxRM, cyRM) * MS_TO_KT;
+
+    // Classic Stability & Moisture Indices
+    const has850 = p[0] > 850, has700 = p[0] > 700;
+    const t850 = has850 ? interp(t, 850) : NaN, td850 = has850 ? interp(td, 850) : NaN;
+    const t700 = has700 ? interp(t, 700) : NaN, td700 = has700 ? interp(td, 700) : NaN;
+    const t500 = interp(t, 500);
+    const kIdx = has850 ? (t850 - t500) + td850 - (t700 - td700) : NaN;
+    const tt = has850 ? t850 + td850 - 2 * t500 : NaN;
+
+    let showalter = NaN;
+    if (has850) {
+      const t85K = interp(tK, 850), d85K = interp(tdK, 850);
+      const tl = atLclTemp(t85K, d85K), pl = 850 * Math.pow(tl / t85K, 1 / AT_KAPPA);
+      let tpS = tl, ppS = pl;
+      while (ppS > 500) { const pn = Math.max(500, ppS - 5); tpS = atRk4Moist(tpS, ppS, pn); ppS = pn; }
+      showalter = t500 - (tpS - 273.15);
+    }
+
+    // SWEAT Index
+    let sweat = NaN;
+    if (has850) {
+      const w850Kt = interp(wKt, 850), w500Kt = interp(wKt, 500);
+      const wd850 = interp(wDir, 850), wd500 = interp(wDir, 500);
+      const sDir = Math.sin(((wd500 - wd850) * Math.PI) / 180);
+      const sTerm = (wd850 >= 130 && wd850 <= 250 && wd500 >= 210 && wd500 <= 310 && wd500 > wd850 && w850Kt >= 15 && w500Kt >= 15)
+        ? 125 * (sDir + 0.2) : 0;
+      sweat = 12 * Math.max(0, td850) + 20 * Math.max(0, tt - 49) + 2 * w850Kt + w500Kt + sTerm;
+    }
+
+    // Precipitable Water (PWAT, mm)
+    let pwat = 0;
+    for (let i = 1; i < n; i++) {
+      pwat += 0.5 * (atWs(tdK[i - 1], p[i - 1]) + atWs(tdK[i], p[i])) * (p[i - 1] - p[i]) * 100 / AT_G;
+    }
+
+    const lapse03 = (t[0] - interp(t, pAtZ(elev + 3000))) / 3;
+    const lapse75 = has700 ? (t700 - t500) / Math.max(0.1, (zAtP(500) - zAtP(700)) / 1000) : NaN;
+
+    // CCL & Convective Temperature (Tkonv)
+    let w50Sum = 0, c50 = 0;
+    for (let i = 0; i < n && p[i] >= p[0] - 50; i++) { w50Sum += atWs(tdK[i], p[i]); c50++; }
+    const w50 = w50Sum / Math.max(1, c50);
+    let cclP = NaN;
+    for (let i = 1; i < n; i++) {
+      const tdw0 = atTdFromE((w50 * p[i - 1]) / (AT_EPS + w50));
+      const tdw1 = atTdFromE((w50 * p[i]) / (AT_EPS + w50));
+      if (tK[i - 1] > tdw0 && tK[i] <= tdw1) {
+        const a0 = tK[i - 1] - tdw0, a1 = tK[i] - tdw1;
+        cclP = p[i - 1] + (p[i] - p[i - 1]) * (a0 / Math.max(1e-4, a0 - a1));
+        break;
+      }
+    }
+    const tConv = Number.isNaN(cclP) ? NaN : interp(tK, cclP) * Math.pow(p[0] / cclP, AT_KAPPA) - 273.15;
+
+    // Severe Composite Indices
+    const ehi = (sb.cape * srh1) / 160000;
+    const scp = (mu.cape / 1000) * (srh3 / 50) * (shear6Ms < 10 ? 0 : Math.min(shear6Ms, 20) / 20);
+    const stp = (sb.cape / 1500)
+      * (sb.lclZ < 1000 ? 1 : sb.lclZ > 2000 ? 0 : (2000 - sb.lclZ) / 1000)
+      * (srh1 / 150)
+      * (shear6Ms < 12.5 ? 0 : Math.min(shear6Ms, 30) / 20)
+      * (sb.cin > -50 ? 1 : sb.cin < -200 ? 0 : (200 + sb.cin) / 150);
+
+    // Automated Turkish Sounding Diagnosis
+    const diagParts = [];
+    if (mu.cape >= 1500) diagParts.push(scp >= 1 ? 'Güçlü konveksiyon ve organize süperhücre potansiyeli' : 'Güçlü konvektif kararsızlık (oraj/dolu riski)');
+    else if (mu.cape >= 400) diagParts.push('Orta kararsızlık, yerel sağanak/gökgürültüsü olasılığı');
+    else if (mu.cape >= 100) diagParts.push('Zayıf kararsızlık, sığ konvektif bulutlanma');
+    else diagParts.push('Atmosfer konvektif olarak kararlı');
+
+    if (Number.isFinite(wbzZ) && wbzZ <= 1400) {
+      const snowLim = Math.max(0, Math.round((elev + wbzZ - 250) / 50) * 50);
+      diagParts.push(`Kar sınırı ~${snowLim} m MSL (Islak 0°C: ${Math.round(wbzZ)} m AGL)`);
+    }
+    if (inversions.length) {
+      const inv = inversions[0];
+      diagParts.push(`Enversiyon: ${Math.round(inv.baseZ)}–${Math.round(inv.topZ)} m (+${inv.dt.toFixed(1)}°C)`);
+    }
+    if (shear6Ms * MS_TO_KT >= 35) diagParts.push(`Kuvvetli derin rüzgâr kayması (${Math.round(shear6Ms * MS_TO_KT)} kt)`);
+
+    // Compact pressure-level table rows for user inspection
+    const tableLevels = [];
+    const wantP = [1000, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100];
+    tableLevels.push({ label: 'Yüzey', p: p[0], z: z[0], t: t[0], td: td[0], tw: tw[0], rh: rh[0], theta: theta[0], thetaE: thetaE[0], mix: mix[0], wKmh: wKmh[0], wKt: wKt[0], wDir: wDir[0] });
+    for (const wp of wantP) {
+      if (wp >= p[0] - 8) continue;
+      tableLevels.push({
+        label: `${wp}`, p: wp, z: interp(z, wp), t: interp(t, wp), td: interp(td, wp), tw: interp(tw, wp),
+        rh: interp(rh, wp), theta: interp(theta, wp), thetaE: interp(thetaE, wp), mix: interp(mix, wp),
+        wKmh: interp(wKmh, wp), wKt: interp(wKt, wp), wDir: interp(wDir, wp)
+      });
+    }
+
+    return {
+      elev, n, p, z, t, td, tw, rh, theta, thetaE, mix, u, v, wDir, wKt, wKmh, cloud,
+      sb, ml, mu, dcape,
+      frzP, frzZ, wbzP, wbzZ, dgz, cclP, tConv,
+      t850, td850, t700, t500,
+      kIdx, tt, showalter, sweat, pwat, lapse03, lapse75,
+      shear1Kt: shear1Ms * MS_TO_KT, shear3Kt: shear3Ms * MS_TO_KT, shear6Kt: shear6Ms * MS_TO_KT,
+      srh1, srh3, stormDir, stormKt, ehi, scp, stp,
+      mean06, rm: [cxRM, cyRM], lm: [cxLM, cyLM],
+      cloudLayers, inversions, tableLevels,
+      diagnosis: diagParts.join(' • ')
+    };
+  }
+
   function evalAtPointSync(lat, lon, paramId, state) {
     const isNow = state.isNow;
     const g = isNow
@@ -1637,8 +2207,8 @@ window.METFS_ENGINE = (function () {
           ? state.nowData?.marmaraGrid : state.nowData?.trGrid)
       : state.activeGrid;
     if (!g) return { val: NaN, elevM: null };
-    const zRaw = sampleDemSync(lat, lon, 12);
-    const val = eval1cmParam(g, paramId, lat, lon, zRaw, !isNow);
+    const { zRaw, slopeY, slopeX } = sampleDemPointWithSlope(lat, lon, 14);
+    const val = eval1cmParam(g, paramId, lat, lon, zRaw, !isNow, slopeY, slopeX);
     const elevM = Number.isNaN(zRaw) ? null : Math.max(0, Math.round(zRaw));
     return { val, elevM };
   }
@@ -1648,7 +2218,7 @@ window.METFS_ENGINE = (function () {
     resolvePlace, sampleGrid, createGridLUT, eval1cmParam, eval1cmAtLUT, evalAtPointSync,
     chooseDemZoom, prefetchDemForBounds, sampleDemSync, sampleDemRow,
     loadNowData, loadForecastData, buildForecastHourGrid,
-    buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile,
-    calcDewpoint, calcWetBulb
+    buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile, computeSkewTSounding,
+    calcDewpoint, calcWetBulb, atRk4Moist, atWs, atEsHpa, atTdFromE
   };
 })();

@@ -156,8 +156,8 @@ window.METFS_RENDERER = (function () {
   }
 
   function renderViewport1cmProgressive(map, state, gen, onResult) {
-    // Pass 1: Fast preview (~8 ms) that also measures live viewport min..max for automatic dynamic legend!
-    const fastJob = createViewportJob(map, state, 100000, 1, null);
+    // Pass 1: Fast preview (~7 ms) that also measures live viewport min..max for automatic dynamic legend!
+    const fastJob = createViewportJob(map, state, 110000, 1, null);
     if (!fastJob) return;
     processJobRows(fastJob, 0);
     if (gen !== state.renderGen) return;
@@ -170,10 +170,11 @@ window.METFS_RENDERER = (function () {
       demZ: fastJob.demZ
     });
 
-    // Pass 2: Windy-style HiDPI crisp 1 cm render (sharper on desktop zoom, 8 ms time-sliced -> zero freeze)
+    // Pass 2: True FHD 1:1 HiDPI crisp 1 cm render (8 ms time-sliced -> silky 60fps UI, zero freeze)
     const isDesktop = window.innerWidth > 768;
-    const dprBoost = isDesktop ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
-    const hdBudget = isDesktop ? 1650000 : 480000;
+    const dpr = window.devicePixelRatio || 1;
+    const dprBoost = isDesktop ? Math.min(dpr, 1.5) : Math.min(dpr, 1.5);
+    const hdBudget = isDesktop ? 2250000 : 780000;
     const hdJob = createViewportJob(map, state, hdBudget, dprBoost, liveScale);
     if (!hdJob || (hdJob.cw <= fastJob.cw && hdJob.ch <= fastJob.ch)) return;
 
@@ -250,12 +251,13 @@ window.METFS_RENDERER = (function () {
   function drawMapValueLabels(ctx, map, state, w, h) {
     const Engine = window.METFS_ENGINE;
     const paramId = state.selectedParameter;
-    const stepPx = window.innerWidth <= 768 ? 60 : 68;
-    const startY = 86;
-    const startX = 48;
+    const isMobile = window.innerWidth <= 768;
+    const stepPx = isMobile ? 68 : 68;
+    const startY = isMobile ? 96 : 86;
+    const startX = isMobile ? 42 : 48;
 
     ctx.save();
-    ctx.font = '600 11.5px Poppins, sans-serif';
+    ctx.font = isMobile ? '600 11px Poppins, sans-serif' : '600 11.5px Poppins, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -360,8 +362,9 @@ window.METFS_RENDERER = (function () {
     const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
     if (!baseGrid) return;
 
-    const spacingPx = window.innerWidth <= 768 ? 44 : 40;
-    const valStep = window.innerWidth <= 768 ? 60 : 68;
+    const isMobile = window.innerWidth <= 768;
+    const spacingPx = isMobile ? 48 : 40;
+    const valStep = 68;
     const avoidLabels = Boolean(state.showMapValues);
     const dBase = baseGrid.domain;
     const dFine = fineGrid ? fineGrid.domain : null;
@@ -490,33 +493,41 @@ window.METFS_RENDERER = (function () {
 
     if (state.isNow) {
       const cbText = (pt.cloudBaseM == null || Number.isNaN(pt.cloudBaseM) || pt.cloudBaseM < 0) ? 'Bulut yok' : `${Math.round(pt.cloudBaseM / 10) * 10} m`;
+      const pTxt = Number.isFinite(pt.sfcPressureHpa) ? `${pt.sfcPressureHpa.toFixed(1)} hPa` : (Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—');
       extraHtml += `
         <div class="metric-row cols-3">
           ${metric('Islak Term.', `${pt.wetBulbC.toFixed(1)}°C`)}
-          ${metric('Basınç (DSB)', Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—')}
-          ${metric('3 sa değişim', Number.isFinite(pt.pTend3h) ? `${pt.pTend3h >= 0 ? '+' : ''}${pt.pTend3h.toFixed(1)} hPa` : '—')}
+          ${metric('Basınç (1 cm)', pTxt)}
+          ${metric('Hamle', `${Math.round(pt.windGustKmh)} km/h`)}
         </div>
         <div class="metric-row cols-3">
           ${metric('Bulut tabanı', cbText)}
           ${metric('Buzlanma', Number.isFinite(pt.icingPct) ? `%${Math.round(pt.icingPct)}` : '—')}
-          ${metric('Hamle', `${Math.round(pt.windGustKmh)} km/h`)}
+          ${metric('Donma sev.', Number.isFinite(pt.freezingLevelM) ? `${Math.round(pt.freezingLevelM / 50) * 50} m` : '—')}
         </div>
         <div class="metric-row cols-3">
           ${metric('Yağış 1 sa', `${(pt.rain1h || 0).toFixed(1)} mm`)}
           ${metric('Yağış 24 sa', `${(pt.rain24h || 0).toFixed(1)} mm`)}
-          ${metric('Donma sev.', Number.isFinite(pt.freezingLevelM) ? `${Math.round(pt.freezingLevelM / 50) * 50} m` : '—')}
+          ${metric('DSB Basınç', Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—')}
         </div>
-      `;
-    } else {
-      extraHtml += `
-        <button id="btn-open-detail" class="detail-btn" ${state.isLoadingTable ? 'disabled' : ''}>
-          <span class="material-symbols-rounded">table_chart</span>
-          <span>${state.isLoadingTable ? 'Yükleniyor...' : 'Konum Detayı'}</span>
-        </button>
       `;
     }
 
+    extraHtml += `
+      <div class="point-actions">
+        <button id="btn-open-detail" class="detail-btn" ${state.isLoadingTable ? 'disabled' : ''}>
+          <span class="material-symbols-rounded">table_chart</span>
+          <span>${state.isLoadingTable ? 'Yükleniyor...' : '7g Tahmin'}</span>
+        </button>
+        <button id="btn-open-skewt" class="detail-btn skewt-btn">
+          <span class="material-symbols-rounded">show_chart</span>
+          <span>Skew-T Sonda</span>
+        </button>
+      </div>
+    `;
+
     el.innerHTML = `
+      <div class="sheet-handle"></div>
       <div class="point-head">
         <div class="point-loc">${pt.placeName} • ${pt.lat.toFixed(4)}°K, ${pt.lon.toFixed(4)}°D • ${pt.elevationM} m</div>
         <button id="btn-dismiss-point" class="point-close" aria-label="Kapat">
@@ -541,6 +552,8 @@ window.METFS_RENDERER = (function () {
     el.querySelector('#btn-dismiss-point').onclick = handlers.onDismiss;
     const detBtn = el.querySelector('#btn-open-detail');
     if (detBtn) detBtn.onclick = handlers.onOpenDetail;
+    const skBtn = el.querySelector('#btn-open-skewt');
+    if (skBtn && handlers.onOpenSkewT) skBtn.onclick = handlers.onOpenSkewT;
   }
 
   // ---- Forecast Table Screen (TableStyle.kt & ForecastTableScreen.kt 1:1) ----
@@ -741,154 +754,612 @@ window.METFS_RENDERER = (function () {
     `;
   }
 
-  // ---- Skew-T Log-P Canvas Renderer (SkewTDiagram.kt) ----
-  function drawSkewT(canvas, profileJson, hourIdx, isDark, hoverP) {
-    const dpr = window.devicePixelRatio || 1;
+  // ---- Detailed Meteorological Wind Barb Helper (5 kt half, 10 kt full, 50 kt pennant) ----
+  function drawWindBarb(ctx, cx, cy, dirDeg, speedKt, color) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = 1.35;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (speedKt < 2.5) {
+      ctx.beginPath(); ctx.arc(0, 0, 3.2, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    // Wind direction FROM dirDeg (meteorological convention: staff points into wind)
+    ctx.rotate((dirDeg * Math.PI) / 180);
+    const staffLen = 22;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -staffLen);
+    ctx.stroke();
+
+    // Small base dot
+    ctx.beginPath(); ctx.arc(0, 0, 1.5, 0, Math.PI * 2); ctx.fill();
+
+    let rem = Math.round(speedKt / 5) * 5;
+    let pos = -staffLen;
+    // 50 kt pennants
+    while (rem >= 50) {
+      ctx.beginPath();
+      ctx.moveTo(0, pos);
+      ctx.lineTo(9.5, pos + 2.5);
+      ctx.lineTo(0, pos + 5.5);
+      ctx.closePath();
+      ctx.fill();
+      pos += 6.5;
+      rem -= 50;
+    }
+    // 10 kt full barbs
+    while (rem >= 10) {
+      ctx.beginPath();
+      ctx.moveTo(0, pos);
+      ctx.lineTo(9.5, pos - 2.6);
+      ctx.stroke();
+      pos += 3.8;
+      rem -= 10;
+    }
+    // 5 kt half barb
+    if (rem >= 5) {
+      if (pos === -staffLen) pos += 3.2;
+      ctx.beginPath();
+      ctx.moveTo(0, pos);
+      ctx.lineTo(5.2, pos - 1.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ---- Professional Skew-T Log-P Canvas Renderer (Dry/Moist Adiabats, ws, CAPE/CIN, DGZ, Cloud Strip, Wind Barbs) ----
+  function drawSkewT(canvas, sounding, parcelKey, isDark, hoverP) {
+    const Engine = window.METFS_ENGINE;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const isMob = window.innerWidth <= 640;
     const cssW = canvas.clientWidth || 640;
-    const cssH = 440;
+    const cssH = isMob ? 430 : 520;
+    canvas.style.height = `${cssH}px`;
     canvas.width = Math.round(cssW * dpr);
     canvas.height = Math.round(cssH * dpr);
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const bg = isDark ? '#121720' : '#FFFFFF';
-    const gridCol = isDark ? 'rgba(148,163,184,0.18)' : 'rgba(100,116,139,0.20)';
+    const bg = isDark ? '#0F1520' : '#FFFFFF';
+    const gridCol = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(100,116,139,0.18)';
     const textCol = isDark ? '#CBD5E1' : '#334155';
+    const mutedCol = isDark ? '#64748B' : '#94A3B8';
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    const padL = 46, padR = 54, padT = 16, padB = 30;
+    if (!sounding || !sounding.n) return null;
+
+    const padL = isMob ? 48 : 58;
+    const padR = isMob ? 56 : 68;
+    const padT = 16;
+    const padB = 30;
     const plotW = cssW - padL - padR;
     const plotH = cssH - padT - padB;
-    const pBot = 1020, pTop = 180;
+    const pBot = 1040, pTop = 100;
     const lnBot = Math.log(pBot), lnTop = Math.log(pTop);
-    const tMin = -45, tMax = 40;
-    const skewFactor = 0.72;
+    const tMin = -42, tMax = 42;
+    const skewFactor = 0.88;
 
     const pToY = p => padT + ((Math.log(p) - lnTop) / (lnBot - lnTop)) * plotH;
     const tToX = (t, y) => {
-      const yNorm = (padT + plotH - y) / plotH; // 0 bottom, 1 top
+      const yNorm = (padT + plotH - y) / plotH;
       const base = ((t - tMin) / (tMax - tMin)) * plotW;
       return padL + base + yNorm * plotW * skewFactor;
     };
 
-    // Clip plot area
     ctx.save();
     ctx.beginPath();
     ctx.rect(padL, padT, plotW, plotH);
     ctx.clip();
 
-    // Isobars
-    const isobars = [1000, 925, 850, 700, 500, 400, 300, 200];
+    // 1. Dendritic Snow Growth Zone (-12°C to -18°C) subtle translucent highlight band
+    ctx.beginPath();
+    ctx.moveTo(tToX(-18, padT + plotH), padT + plotH);
+    ctx.lineTo(tToX(-18, padT), padT);
+    ctx.lineTo(tToX(-12, padT), padT);
+    ctx.lineTo(tToX(-12, padT + plotH), padT + plotH);
+    ctx.closePath();
+    ctx.fillStyle = isDark ? 'rgba(139, 92, 246, 0.11)' : 'rgba(124, 58, 237, 0.08)';
+    ctx.fill();
+
+    // 2. Dry Adiabats (theta = -30..130°C every 10 K)
+    ctx.strokeStyle = isDark ? 'rgba(217, 119, 6, 0.17)' : 'rgba(180, 83, 9, 0.15)';
+    ctx.lineWidth = 0.85;
+    for (let thC = -30; thC <= 130; thC += 10) {
+      const thK = thC + 273.15;
+      ctx.beginPath();
+      for (let k = 0; k <= 28; k++) {
+        const pp = pBot * Math.pow(pTop / pBot, k / 28);
+        const tc = thK * Math.pow(pp / 1000, 0.2857) - 273.15;
+        const y = pToY(pp), x = tToX(tc, y);
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    // 3. Moist Pseudo-Adiabats (RK4 from 1000 hPa upwards every 4°C)
+    ctx.strokeStyle = isDark ? 'rgba(20, 184, 166, 0.20)' : 'rgba(13, 148, 136, 0.17)';
+    ctx.lineWidth = 0.85;
+    ctx.setLineDash([4, 3]);
+    for (let ts = -12; ts <= 32; ts += 4) {
+      let tk = ts + 273.15, pp = 1000;
+      ctx.beginPath();
+      ctx.moveTo(tToX(ts, pToY(pp)), pToY(pp));
+      while (pp > 160) {
+        const pn = Math.max(160, pp - 25);
+        tk = Engine.atRk4Moist(tk, pp, pn);
+        pp = pn;
+        ctx.lineTo(tToX(tk - 273.15, pToY(pp)), pToY(pp));
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 4. Saturation Mixing Ratio Lines (w = 1, 2, 4, 7, 10, 16, 24 g/kg)
+    ctx.strokeStyle = isDark ? 'rgba(52, 211, 153, 0.24)' : 'rgba(5, 150, 105, 0.22)';
+    ctx.lineWidth = 0.85;
+    ctx.setLineDash([2, 3]);
+    const wLines = [1, 2, 4, 7, 10, 16, 24];
+    for (const wGkg of wLines) {
+      const wKg = wGkg / 1000;
+      ctx.beginPath();
+      for (let k = 0; k <= 14; k++) {
+        const pp = 1020 - k * 50; // 1020 down to 320 hPa
+        const e = (wKg * pp) / (0.622 + wKg);
+        const tdC = Engine.atTdFromE(e) - 273.15;
+        const y = pToY(pp), x = tToX(tdC, y);
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // 5. Isobars & Skewed Isotherms
+    const isobars = [1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100];
     ctx.strokeStyle = gridCol;
     ctx.lineWidth = 1;
     for (const p of isobars) {
       const y = pToY(p);
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
     }
-
-    // Skewed Isotherms
-    for (let t = -80; t <= 40; t += 10) {
+    for (let tc = -100; tc <= 50; tc += 10) {
       ctx.beginPath();
-      ctx.strokeStyle = t === 0 ? 'rgba(56, 189, 248, 0.75)' : gridCol;
-      ctx.lineWidth = t === 0 ? 1.8 : 1;
-      ctx.moveTo(tToX(t, padT + plotH), padT + plotH);
-      ctx.lineTo(tToX(t, padT), padT);
-      ctx.stroke();
-    }
-
-    // Extract sounding levels
-    const h = profileJson.hourly;
-    const levels = [];
-    for (const p of SKEWT_LEVELS) {
-      const t = h[`temperature_${p}hPa`]?.[hourIdx];
-      const rh = h[`relative_humidity_${p}hPa`]?.[hourIdx];
-      const ws = h[`wind_speed_${p}hPa`]?.[hourIdx];
-      const wd = h[`wind_direction_${p}hPa`]?.[hourIdx];
-      const gh = h[`geopotential_height_${p}hPa`]?.[hourIdx];
-      if (t != null && rh != null) {
-        levels.push({ p, t, td: calcDewpoint(t, rh), rh, ws: ws ?? 0, wd: wd ?? 0, gh: gh ?? 0 });
+      if (tc === 0) {
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+        ctx.lineWidth = 1.8;
+      } else if (tc === -20 || tc === -10) {
+        ctx.strokeStyle = isDark ? 'rgba(167, 139, 250, 0.45)' : 'rgba(124, 58, 237, 0.35)';
+        ctx.lineWidth = 1.1;
+        ctx.setLineDash([3, 3]);
+      } else {
+        ctx.strokeStyle = gridCol;
+        ctx.lineWidth = 0.9;
       }
-    }
-
-    // Parcel path (simple dry-to-moist lift from surface)
-    if (levels.length >= 2) {
-      const sfc = levels[0];
-      ctx.beginPath();
-      ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = '#F59E0B';
-      ctx.lineWidth = 2;
-      levels.forEach((lv, i) => {
-        const y = pToY(lv.p);
-        const dzKm = Math.max(0, (lv.gh - sfc.gh) / 1000);
-        const tParcel = sfc.t - dzKm * 6.5;
-        const x = tToX(tParcel, y);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
+      ctx.moveTo(tToX(tc, padT + plotH), padT + plotH);
+      ctx.lineTo(tToX(tc, padT), padT);
       ctx.stroke();
       ctx.setLineDash([]);
-
-      // Dewpoint curve (Green)
-      ctx.beginPath();
-      ctx.strokeStyle = '#10B981';
-      ctx.lineWidth = 2.4;
-      levels.forEach((lv, i) => {
-        const y = pToY(lv.p), x = tToX(lv.td, y);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
-
-      // Temperature curve (Red)
-      ctx.beginPath();
-      ctx.strokeStyle = '#EF4444';
-      ctx.lineWidth = 2.6;
-      levels.forEach((lv, i) => {
-        const y = pToY(lv.p), x = tToX(lv.t, y);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
-      ctx.stroke();
     }
 
-    // Hover crosshair
+    // 6. Left Vertical Cloud Cover Strip (inside plot left edge)
+    const { n, p, z, t, td, tw, cloud } = sounding;
+    for (let i = 1; i < n; i++) {
+      const cf = 0.5 * (cloud[i - 1] + cloud[i]);
+      if (cf < 0.12) continue;
+      const y0 = pToY(p[i - 1]), y1 = pToY(p[i]);
+      ctx.fillStyle = isDark
+        ? `rgba(186, 210, 242, ${(cf * 0.65).toFixed(2)})`
+        : `rgba(100, 116, 139, ${(cf * 0.50).toFixed(2)})`;
+      ctx.fillRect(padL, y1, 8, Math.max(1, y0 - y1));
+    }
+
+    // 7. CAPE (warm orange-red) & CIN (cool blue) shaded areas for active parcel
+    const parcel = sounding[parcelKey] || sounding.sb;
+    if (parcel && parcel.tC) {
+      const tp = parcel.tC;
+      for (let i = 1; i < n; i++) {
+        if (Number.isNaN(tp[i - 1]) || Number.isNaN(tp[i])) continue;
+        const y0 = pToY(p[i - 1]), y1 = pToY(p[i]);
+        const xt0 = tToX(t[i - 1], y0), xt1 = tToX(t[i], y1);
+        const xp0 = tToX(tp[i - 1], y0), xp1 = tToX(tp[i], y1);
+        const diff = 0.5 * ((tp[i - 1] - t[i - 1]) + (tp[i] - t[i]));
+        if (Math.abs(diff) < 0.05) continue;
+        const inCape = diff > 0 && Number.isFinite(parcel.lfcP) && p[i] <= parcel.lfcP + 5 && (!Number.isFinite(parcel.elP) || p[i - 1] >= parcel.elP - 5);
+        const inCin = diff < 0 && Number.isFinite(parcel.lfcP) && p[i - 1] >= parcel.lfcP - 5;
+        if (!inCape && !inCin) continue;
+        ctx.beginPath();
+        ctx.moveTo(xt0, y0); ctx.lineTo(xp0, y0); ctx.lineTo(xp1, y1); ctx.lineTo(xt1, y1);
+        ctx.closePath();
+        ctx.fillStyle = inCape
+          ? (isDark ? 'rgba(249, 115, 22, 0.28)' : 'rgba(234, 88, 12, 0.22)')
+          : (isDark ? 'rgba(59, 130, 246, 0.24)' : 'rgba(37, 99, 235, 0.18)');
+        ctx.fill();
+      }
+
+      // Parcel curve (Amber dashed)
+      ctx.beginPath();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.0;
+      let started = false;
+      for (let i = 0; i < n; i++) {
+        if (Number.isNaN(tp[i])) continue;
+        const y = pToY(p[i]), x = tToX(tp[i], y);
+        if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 8. Wet-Bulb Curve (Sky-blue dashed)
+    ctx.beginPath();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = isDark ? '#38BDF8' : '#0284C7';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < n; i++) {
+      const y = pToY(p[i]), x = tToX(tw[i], y);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 9. Dewpoint Curve (Emerald)
+    ctx.beginPath();
+    ctx.strokeStyle = '#10B981';
+    ctx.lineWidth = 2.4;
+    for (let i = 0; i < n; i++) {
+      const y = pToY(p[i]), x = tToX(td[i], y);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 10. Temperature Curve (Crimson)
+    ctx.beginPath();
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 2.7;
+    for (let i = 0; i < n; i++) {
+      const y = pToY(p[i]), x = tToX(t[i], y);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 11. Critical Level Tags (LCL, LFC, EL, 0°C, WBZ) with vertical anti-overlap
+    const markers = [];
+    if (parcel && Number.isFinite(parcel.lclP)) markers.push({ p: parcel.lclP, lbl: `LCL ${Math.round(parcel.lclZ)}m`, col: '#10B981' });
+    if (parcel && Number.isFinite(parcel.lfcP)) markers.push({ p: parcel.lfcP, lbl: `LFC ${Math.round(parcel.lfcZ)}m`, col: '#F59E0B' });
+    if (parcel && Number.isFinite(parcel.elP))  markers.push({ p: parcel.elP,  lbl: `EL ${(parcel.elZ / 1000).toFixed(1)}km`, col: '#EF4444' });
+    if (Number.isFinite(sounding.frzP))         markers.push({ p: sounding.frzP, lbl: `0°C ${Math.round(sounding.frzZ)}m`, col: '#38BDF8' });
+    if (Number.isFinite(sounding.wbzP))         markers.push({ p: sounding.wbzP, lbl: `WBZ ${Math.round(sounding.wbzZ)}m`, col: '#818CF8' });
+    markers.sort((a, b) => pToY(a.p) - pToY(b.p));
+    let lastTagY = -999;
+    ctx.font = '600 9.5px Poppins, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (const m of markers) {
+      const y = pToY(m.p);
+      if (y < padT + 8 || y > padT + plotH - 8) continue;
+      ctx.strokeStyle = m.col;
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([2, 2]);
+      ctx.beginPath(); ctx.moveTo(padL + plotW - 64, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
+      ctx.setLineDash([]);
+      const drawY = Math.max(y, lastTagY + 14);
+      if (drawY > padT + plotH - 8) continue;
+      lastTagY = drawY;
+      const twPx = ctx.measureText(m.lbl).width + 8;
+      ctx.fillStyle = isDark ? 'rgba(15,21,32,0.86)' : 'rgba(255,255,255,0.90)';
+      ctx.fillRect(padL + plotW - twPx - 2, drawY - 7, twPx, 14);
+      ctx.fillStyle = m.col;
+      ctx.fillText(m.lbl, padL + plotW - 6, drawY);
+    }
+
+    // 12. Interactive Hover Crosshair + Sample Dots
     if (hoverP != null) {
       const hy = pToY(hoverP);
-      ctx.strokeStyle = isDark ? 'rgba(168,199,250,0.6)' : 'rgba(11,87,208,0.5)';
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = isDark ? 'rgba(168,199,250,0.75)' : 'rgba(11,87,208,0.65)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + plotW, hy); ctx.stroke();
+      let nearI = 0, bestD = Infinity;
+      for (let i = 0; i < n; i++) { const d = Math.abs(p[i] - hoverP); if (d < bestD) { bestD = d; nearI = i; } }
+      for (const [val, col] of [[t[nearI], '#EF4444'], [td[nearI], '#10B981'], [tw[nearI], '#38BDF8']]) {
+        const dx = tToX(val, pToY(p[nearI])), dy = pToY(p[nearI]);
+        ctx.beginPath(); ctx.arc(dx, dy, 4, 0, Math.PI * 2);
+        ctx.fillStyle = col; ctx.fill();
+        ctx.strokeStyle = bg; ctx.lineWidth = 1.4; ctx.stroke();
+      }
     }
     ctx.restore();
 
-    // Axes & Labels
+    // Frame & Axes
     ctx.strokeStyle = isDark ? '#334155' : '#CBD5E1';
     ctx.lineWidth = 1;
     ctx.strokeRect(padL, padT, plotW, plotH);
 
-    ctx.fillStyle = textCol;
-    ctx.font = '500 10.5px Poppins, sans-serif';
+    // Left Pressure (hPa) + Altitude (km) labels
+    ctx.font = '600 10px Poppins, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    for (const p of isobars) {
-      ctx.fillText(`${p}`, padL - 6, pToY(p));
-    }
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    for (let t = -40; t <= 40; t += 10) {
-      const x = tToX(t, padT + plotH);
-      if (x >= padL && x <= padL + plotW) ctx.fillText(`${t}°`, x, padT + plotH + 6);
-    }
-
-    // Right Wind Profile Labels
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (const lv of levels) {
-      if ([1000, 850, 700, 500, 300, 200].includes(lv.p)) {
-        const y = pToY(lv.p);
-        ctx.fillText(`${Math.round(lv.ws)} ${compassTr(lv.wd)}`, padL + plotW + 6, y);
+    for (const pp of isobars) {
+      const y = pToY(pp);
+      ctx.fillStyle = textCol;
+      ctx.fillText(`${pp}`, padL - 6, y);
+      // Approximate km label inside left axis
+      let nearI = 0, bd = Infinity;
+      for (let i = 0; i < n; i++) { const d = Math.abs(p[i] - pp); if (d < bd) { bd = d; nearI = i; } }
+      if (Math.abs(p[nearI] - pp) < 35 && !isMob) {
+        ctx.save();
+        ctx.font = '500 9px Poppins, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = mutedCol;
+        ctx.fillText(`${(z[nearI] / 1000).toFixed(1)}k`, padL + 10, y - 5);
+        ctx.restore();
       }
     }
 
-    return { levels, padT, plotH, lnBot, lnTop };
+    // Bottom Isotherm Labels + Mixing Ratio Labels
+    ctx.fillStyle = textCol;
+    ctx.font = '500 10px Poppins, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let tc = -40; tc <= 40; tc += 10) {
+      const x = tToX(tc, padT + plotH);
+      if (x >= padL + 6 && x <= padL + plotW - 6) ctx.fillText(`${tc}°`, x, padT + plotH + 7);
+    }
+
+    // Right Meteorological Wind Barb Staff
+    const barbX = padL + plotW + (isMob ? 26 : 32);
+    ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.22)' : 'rgba(100,116,139,0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(barbX, padT); ctx.lineTo(barbX, padT + plotH); ctx.stroke();
+
+    const barbPressures = [1000, 950, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200, 150, 100];
+    let lastBarbY = 9999;
+    for (const bp of barbPressures) {
+      let nearI = 0, bd = Infinity;
+      for (let i = 0; i < n; i++) { const d = Math.abs(p[i] - bp); if (d < bd) { bd = d; nearI = i; } }
+      if (Math.abs(p[nearI] - bp) > 25) continue;
+      const y = pToY(p[nearI]);
+      if (Math.abs(y - lastBarbY) < 22) continue;
+      lastBarbY = y;
+      const agl = z[nearI] - sounding.elev;
+      const col = agl <= 1200 ? '#EF4444' : agl <= 3200 ? '#10B981' : agl <= 6200 ? '#3B82F6' : (isDark ? '#A78BFA' : '#7C3AED');
+      drawWindBarb(ctx, barbX, y, sounding.wDir[nearI], sounding.wKt[nearI], col);
+    }
+
+    return { sounding, padT, plotH, lnBot, lnTop };
+  }
+
+  // ---- Companion Hodograph Renderer (0-1, 1-3, 3-6, 6-9 km + Bunkers RM + SRH Fill) ----
+  function drawHodograph(canvas, sounding, isDark) {
+    if (!canvas || !sounding) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const size = Math.min(canvas.clientWidth || 260, 320);
+    canvas.style.height = `${size}px`;
+    canvas.width = Math.round(size * dpr);
+    canvas.height = Math.round(size * dpr);
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const bg = isDark ? '#0F1520' : '#FFFFFF';
+    const gridCol = isDark ? 'rgba(148,163,184,0.20)' : 'rgba(100,116,139,0.22)';
+    const textCol = isDark ? '#94A3B8' : '#64748B';
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size, size);
+
+    const { n, z, u, v, elev, rm, lm, mean06 } = sounding;
+    const MS_TO_KT = 1.943844;
+    let maxKt = 45;
+    for (let i = 0; i < n; i++) {
+      if (z[i] - elev > 9500) break;
+      const kt = Math.hypot(u[i], v[i]) * MS_TO_KT;
+      if (kt > maxKt) maxKt = kt;
+    }
+    const maxRing = Math.ceil(maxKt / 20) * 20;
+    const cx = size * 0.5, cy = size * 0.5;
+    const radPx = size * 0.41;
+    const toPx = (uMs, vMs) => [cx + (uMs * MS_TO_KT / maxRing) * radPx, cy - (vMs * MS_TO_KT / maxRing) * radPx];
+
+    // Concentric Speed Rings
+    ctx.strokeStyle = gridCol;
+    ctx.lineWidth = 1;
+    ctx.font = '500 9px Poppins, sans-serif';
+    ctx.fillStyle = textCol;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (let r = 20; r <= maxRing; r += 20) {
+      const rr = (r / maxRing) * radPx;
+      ctx.beginPath(); ctx.arc(cx, cy, rr, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillText(`${r}kt`, cx, cy + rr + 2);
+    }
+    // Axes + Compass
+    ctx.beginPath();
+    ctx.moveTo(cx - radPx, cy); ctx.lineTo(cx + radPx, cy);
+    ctx.moveTo(cx, cy - radPx); ctx.lineTo(cx, cy + radPx);
+    ctx.stroke();
+    ctx.font = '700 10px Poppins, sans-serif';
+    ctx.fillText('K', cx, cy - radPx - 13);
+    ctx.fillText('G', cx, cy + radPx + 12);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('D', cx + radPx + 4, cy);
+    ctx.textAlign = 'right'; ctx.fillText('B', cx - radPx - 4, cy);
+
+    // Shaded 0-3 km SRH area relative to Bunkers RM
+    const [rmX, rmY] = toPx(rm[0], rm[1]);
+    ctx.beginPath();
+    ctx.moveTo(rmX, rmY);
+    for (let i = 0; i < n; i++) {
+      if (z[i] - elev > 3000) break;
+      const [px, py] = toPx(u[i], v[i]);
+      ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(16, 185, 129, 0.14)';
+    ctx.fill();
+
+    // Color-coded altitude trace
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    for (let i = 1; i < n; i++) {
+      const agl = z[i] - elev;
+      if (agl > 10000) break;
+      const [x0, y0] = toPx(u[i - 1], v[i - 1]);
+      const [x1, y1] = toPx(u[i], v[i]);
+      ctx.strokeStyle = agl <= 1000 ? '#EF4444' : agl <= 3000 ? '#10B981' : agl <= 6000 ? '#3B82F6' : '#A855F7';
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    }
+
+    // Height Dots (1, 3, 6, 9 km)
+    const kmMarks = [1000, 3000, 6000, 9000];
+    ctx.font = '700 9.5px Poppins, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    for (const km of kmMarks) {
+      let idx = -1;
+      for (let i = 0; i < n; i++) if (z[i] - elev >= km) { idx = i; break; }
+      if (idx < 0) continue;
+      const [px, py] = toPx(u[idx], v[idx]);
+      ctx.beginPath(); ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = isDark ? '#F8FAFC' : '#0F172A'; ctx.fill();
+      ctx.fillText(`${km / 1000}`, px + 4, py - 2);
+    }
+
+    // 0-6 km Mean Wind + Bunkers RM/LM markers
+    const [mX, mY] = toPx(mean06[0], mean06[1]);
+    ctx.strokeStyle = textCol; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(mX - 4, mY - 4); ctx.lineTo(mX + 4, mY + 4); ctx.moveTo(mX + 4, mY - 4); ctx.lineTo(mX - 4, mY + 4); ctx.stroke();
+
+    ctx.beginPath(); ctx.arc(rmX, rmY, 4.5, 0, Math.PI * 2);
+    ctx.strokeStyle = '#F59E0B'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#F59E0B'; ctx.font = '700 9px Poppins, sans-serif';
+    ctx.fillText('RM', rmX + 6, rmY + 3);
+
+    const [lmX, lmY] = toPx(lm[0], lm[1]);
+    ctx.beginPath(); ctx.arc(lmX, lmY, 3.2, 0, Math.PI * 2);
+    ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 1.5; ctx.stroke();
+  }
+
+  function renderSkewTDetails(containerEl, tableEl, diagEl, sounding, parcelKey) {
+    if (!sounding) return;
+    if (diagEl) diagEl.textContent = sounding.diagnosis;
+
+    const f0 = v => Number.isFinite(v) ? `${Math.round(v)}` : '—';
+    const f1 = v => Number.isFinite(v) ? v.toFixed(1).replace('.', ',') : '—';
+    const mAgl = v => Number.isFinite(v) ? `${Math.round(v)} m` : '—';
+    const hPa = v => Number.isFinite(v) ? `${Math.round(v)} hPa` : '—';
+    const capeTag = c => c >= 2500 ? ['Aşırı', 'sev-high'] : c >= 1000 ? ['Güçlü', 'sev-med'] : c >= 300 ? ['Orta', 'sev-low'] : ['Kararlı', 'sev-calm'];
+
+    const sbT = capeTag(sounding.sb.cape);
+    const muT = capeTag(sounding.mu.cape);
+    const pSel = sounding[parcelKey] || sounding.sb;
+
+    const card = (lbl, val, hint = '', sev = '') => `
+      <div class="skewt-idx-card ${sev}">
+        <div class="skewt-idx-lbl">${lbl}</div>
+        <div class="skewt-idx-val">${val}</div>
+        ${hint ? `<div class="skewt-idx-hint">${hint}</div>` : ''}
+      </div>
+    `;
+
+    const cloudStr = sounding.cloudLayers.length
+      ? sounding.cloudLayers.map(c => `${Math.round(c.baseZ)}–${Math.round(c.topZ)} m (%${Math.round(c.maxF * 100)})`).join(', ')
+      : 'Belirgin bulut katmanı yok';
+    const invStr = sounding.inversions.length
+      ? sounding.inversions.map(iv => `${Math.round(iv.baseZ)}–${Math.round(iv.topZ)} m (+${iv.dt.toFixed(1)}°C)`).join(', ')
+      : 'Yok';
+    const dgzStr = Number.isFinite(sounding.dgz.botZ) && Number.isFinite(sounding.dgz.topZ)
+      ? `${(sounding.dgz.botZ / 1000).toFixed(1)}–${(sounding.dgz.topZ / 1000).toFixed(1)} km`
+      : '—';
+
+    containerEl.innerHTML = `
+      <div class="skewt-section">
+        <div class="skewt-sec-title">Kararsızlık & Konveksiyon</div>
+        <div class="skewt-indices">
+          ${card('SBCAPE', `${f0(sounding.sb.cape)} J/kg`, sbT[0], sbT[1])}
+          ${card('SBCIN', `${f0(sounding.sb.cin)} J/kg`, sounding.sb.cin < -100 ? 'Güçlü kapak' : sounding.sb.cin < -25 ? 'Orta kapak' : 'Zayıf kapak')}
+          ${card('MLCAPE', `${f0(sounding.ml.cape)} J/kg`, `MLCIN ${f0(sounding.ml.cin)}`)}
+          ${card('MUCAPE', `${f0(sounding.mu.cape)} J/kg`, `${f0(sounding.mu.startP)} hPa • ${muT[0]}`, muT[1])}
+          ${card('DCAPE', `${f0(sounding.dcape)} J/kg`, sounding.dcape > 900 ? 'Kuvvetli hamle' : 'Normal hamle')}
+          ${card('Lifted (LI)', f1(pSel.li), pSel.li < -4 ? 'Çok kararsız' : pSel.li < -1 ? 'Kararsız' : 'Kararlı')}
+          ${card('Showalter', f1(sounding.showalter), sounding.showalter < 0 ? 'Konveksiyon olası' : 'Kararlı')}
+          ${card('K İndeksi', f1(sounding.kIdx), sounding.kIdx > 35 ? 'Yaygın oraj' : sounding.kIdx > 25 ? 'Yerel oraj' : 'Düşük')}
+          ${card('Total Totals', f1(sounding.tt), sounding.tt > 50 ? 'Oraj riski' : 'Normal')}
+          ${card('SWEAT', f0(sounding.sweat), sounding.sweat > 300 ? 'Şiddetli fırtına' : 'Düşük')}
+        </div>
+      </div>
+
+      <div class="skewt-section">
+        <div class="skewt-sec-title">Kritik Seviyeler & Kış Profili</div>
+        <div class="skewt-indices">
+          ${card(`LCL (${pSel.id.toUpperCase()})`, mAgl(pSel.lclZ), `${hPa(pSel.lclP)} bulut tabanı`)}
+          ${card(`LFC (${pSel.id.toUpperCase()})`, mAgl(pSel.lfcZ), hPa(pSel.lfcP))}
+          ${card(`EL (${pSel.id.toUpperCase()})`, Number.isFinite(pSel.elZ) ? `${(pSel.elZ / 1000).toFixed(1)} km` : '—', `${hPa(pSel.elP)} bulut tepesi`)}
+          ${card('CCL / Tkonv', `${f1(sounding.tConv)}°C`, `${hPa(sounding.cclP)} tetikleme`)}
+          ${card('0°C Donma', mAgl(sounding.frzZ), `${hPa(sounding.frzP)} • MSL ${f0(sounding.elev + sounding.frzZ)}m`)}
+          ${card('Islak 0°C (WBZ)', mAgl(sounding.wbzZ), `${hPa(sounding.wbzP)} kar/yağmur`)}
+          ${card('DGZ (-12/-18°C)', dgzStr, Number.isFinite(sounding.dgz.meanRh) ? `Ort. nem %${Math.round(sounding.dgz.meanRh)}` : 'Kar büyüme zonu')}
+          ${card('850 / 500 hPa T', `${f1(sounding.t850)}° / ${f1(sounding.t500)}°`, `700 hPa: ${f1(sounding.t700)}°C`)}
+        </div>
+      </div>
+
+      <div class="skewt-section">
+        <div class="skewt-sec-title">Rüzgâr Kayması (Shear) & Şiddetli Hava</div>
+        <div class="skewt-indices">
+          ${card('Kayma 0–1 km', `${f0(sounding.shear1Kt)} kt`, `${Math.round(sounding.shear1Kt * 1.852)} km/h`)}
+          ${card('Kayma 0–3 km', `${f0(sounding.shear3Kt)} kt`, `${Math.round(sounding.shear3Kt * 1.852)} km/h`)}
+          ${card('Kayma 0–6 km', `${f0(sounding.shear6Kt)} kt`, sounding.shear6Kt > 40 ? 'Süperhücre destekli' : sounding.shear6Kt > 25 ? 'Organize hücre' : 'Zayıf', sounding.shear6Kt > 40 ? 'sev-med' : '')}
+          ${card('SRH 0–1 km', `${f0(sounding.srh1)} m²/s²`, sounding.srh1 > 150 ? 'Düşük seviye dönme' : 'Normal')}
+          ${card('SRH 0–3 km', `${f0(sounding.srh3)} m²/s²`, sounding.srh3 > 250 ? 'Güçlü helisite' : 'Normal')}
+          ${card('Fırtına Hareketi', `${f0(sounding.stormDir)}° / ${f0(sounding.stormKt)} kt`, 'Bunkers Sağ (RM)')}
+          ${card('EHI / SCP', `${f1(sounding.ehi)} / ${f1(sounding.scp)}`, sounding.scp >= 1 ? 'Süperhücre olası' : 'Normal', sounding.scp >= 1 ? 'sev-high' : '')}
+          ${card('STP (Hortum)', f1(sounding.stp), sounding.stp >= 1 ? 'Hortum riski' : 'Düşük', sounding.stp >= 1 ? 'sev-high' : '')}
+        </div>
+      </div>
+
+      <div class="skewt-section">
+        <div class="skewt-sec-title">Nem, Dikey Gradyan (Lapse) & Katmanlar</div>
+        <div class="skewt-indices">
+          ${card('PWAT (Su Buharı)', `${f1(sounding.pwat)} mm`, sounding.pwat > 30 ? 'Yüksek nem' : sounding.pwat < 12 ? 'Kuru kolon' : 'Orta nem')}
+          ${card('Lapse 0–3 km', `${f1(sounding.lapse03)} °C/km`, sounding.lapse03 > 7.5 ? 'Dik gradyan' : 'Normal')}
+          ${card('Lapse 700–500', `${f1(sounding.lapse75)} °C/km`, sounding.lapse75 > 7.0 ? 'Dik orta katman' : 'Normal')}
+          ${card('Bulut Katmanları', `${sounding.cloudLayers.length} katman`, cloudStr)}
+          ${card('Enversiyon', sounding.inversions.length ? `${sounding.inversions.length} tabaka` : 'Yok', invStr)}
+        </div>
+      </div>
+    `;
+
+    if (tableEl) {
+      tableEl.innerHTML = `
+        <table class="skewt-lvl-table">
+          <thead>
+            <tr>
+              <th>Basınç</th><th>Rakım</th><th>T (°C)</th><th>Td (°C)</th><th>Tw (°C)</th>
+              <th>Nem</th><th>θe (K)</th><th>w (g/kg)</th><th>Rüzgar</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${sounding.tableLevels.map(r => `
+              <tr>
+                <td><strong>${r.label}</strong></td>
+                <td>${Math.round(r.z)} m</td>
+                <td style="color:#EF4444;font-weight:600;">${r.t.toFixed(1)}</td>
+                <td style="color:#10B981;">${r.td.toFixed(1)}</td>
+                <td style="color:#38BDF8;">${r.tw.toFixed(1)}</td>
+                <td>%${Math.round(r.rh)}</td>
+                <td>${Math.round(r.thetaE)}</td>
+                <td>${r.mix.toFixed(1)}</td>
+                <td>${Math.round(r.wKmh)} km/h (${Math.round(r.wKt)}kt) ${compassTr(r.wDir)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    }
   }
 
   return {
@@ -896,6 +1367,6 @@ window.METFS_RENDERER = (function () {
     formatTurkishTime, formatNowClock, compassTr, formatParamShort,
     renderViewport1cmProgressive,
     drawMapOverlay, renderLegend, renderPointCard,
-    renderForecastTable, drawSkewT
+    renderForecastTable, drawSkewT, drawHodograph, renderSkewTDetails
   };
 })();
