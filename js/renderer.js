@@ -85,10 +85,12 @@ window.METFS_RENDERER = (function () {
     const ctx = c.getContext('2d');
     const imgData = ctx.createImageData(cw, ch);
 
+    const baseLut = Engine.createGridLUT(baseGrid, lats, lons);
+    const useMarmara = Boolean(fineGrid && map.getZoom() >= 8.5);
+    const fineLut = useMarmara ? Engine.createGridLUT(fineGrid, lats, lons) : null;
+
     return {
-      isNow, paramId, baseGrid, fineGrid,
-      useMarmara: Boolean(fineGrid && map.getZoom() >= 8.5),
-      mDom: fineGrid ? fineGrid.domain : null,
+      isNow, paramId, baseLut, fineLut, useMarmara,
       domain: { LAT_MIN: s, LAT_MAX: n, LON_MIN: w, LON_MAX: e },
       cw, ch, demZ,
       scale: forcedScale || null,
@@ -97,6 +99,7 @@ window.METFS_RENDERER = (function () {
       lons, lats, c, ctx, imgData,
       rowZ: new Float32Array(cw),
       rowSlopeY: new Float32Array(cw),
+      rowSlopeX: new Float32Array(cw),
       nextRow: 0
     };
   }
@@ -104,7 +107,7 @@ window.METFS_RENDERER = (function () {
   function processJobRows(job, timeBudgetMs) {
     const Engine = window.METFS_ENGINE;
     const t0 = performance.now();
-    const { cw, ch, demZ, lons, lats, rowZ, rowSlopeY, useMarmara, mDom, fineGrid, baseGrid, paramId, isNow } = job;
+    const { cw, ch, demZ, lons, lats, rowZ, rowSlopeY, rowSlopeX, useMarmara, baseLut, fineLut, paramId, isNow } = job;
     const data = job.imgData.data;
     const scale = job.scale;
     const vals = job.vals;
@@ -113,22 +116,21 @@ window.METFS_RENDERER = (function () {
       const j = job.nextRow++;
       const lat = lats[j];
       const rowOff = j * cw;
-      const inMarmaraLat = useMarmara && lat >= mDom.LAT_MIN && lat <= mDom.LAT_MAX;
+      const inFineLat = useMarmara && fineLut && fineLut.inLat[j];
 
-      Engine.sampleDemRow(demZ, lat, lons, rowZ, rowSlopeY);
+      // Zero-GC vectorized row DEM + 2D slope (slopeX, slopeY) lookup
+      Engine.sampleDemRow(demZ, lat, lons, rowZ, rowSlopeY, rowSlopeX);
 
       if (scale) {
         for (let i = 0; i < cw; i++) {
-          const lon = lons[i];
-          const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
-          const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
+          const lut = (inFineLat && fineLut.inLon[i]) ? fineLut : baseLut;
+          const val = Engine.eval1cmAtLUT(lut, j, i, paramId, lat, lons[i], rowZ[i], !isNow, rowSlopeY[i], rowSlopeX[i]);
           scale.colorAt(val, data, (rowOff + i) * 4);
         }
       } else {
         for (let i = 0; i < cw; i++) {
-          const lon = lons[i];
-          const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
-          const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
+          const lut = (inFineLat && fineLut.inLon[i]) ? fineLut : baseLut;
+          const val = Engine.eval1cmAtLUT(lut, j, i, paramId, lat, lons[i], rowZ[i], !isNow, rowSlopeY[i], rowSlopeX[i]);
           vals[rowOff + i] = val;
           if (!Number.isNaN(val)) {
             if (val < job.vMin) job.vMin = val;

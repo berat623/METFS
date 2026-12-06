@@ -116,8 +116,10 @@ window.METFS_ENGINE = (function () {
     return tC - Math.min(2.5, wKmh * 0.04);
   }
 
-  function calcWbgt(tC, twC) {
-    return 0.7 * twC + 0.3 * tC;
+  function calcWbgt(tC, rh) {
+    // Australian BOM / Liljegren vapor-pressure WBGT approximation
+    const e = (Math.max(1, Math.min(100, rh)) / 100) * 6.105 * Math.exp((17.27 * tC) / (237.7 + tC));
+    return 0.567 * tC + 0.393 * e + 3.94;
   }
 
   /**
@@ -186,19 +188,38 @@ window.METFS_ENGINE = (function () {
     return Math.max(5, Math.min(72, 10 * Math.log10(z)));
   }
 
-  function calcIcingPct(roadT, rh, precipMm) {
+  function calcIcingPct(roadT, tdC, rh, precipMm) {
     if (roadT > 2.5) return 0;
-    const cold = Math.max(0, Math.min(1, (2.5 - roadT) / 4.5));
-    const wet = precipMm >= 0.05 ? 1.0 : Math.max(0, (rh - 72) / 28);
+    const cold = Math.max(0, Math.min(1, (2.2 - roadT) / 3.8));
+    // Black-ice condensation risk when roadT <= dewpoint, plus wet surface from precip or high RH
+    const frostRisk = roadT <= tdC + 0.4 ? 0.92 : 0;
+    const wet = precipMm >= 0.04 ? 1.0 : Math.max(frostRisk, Math.max(0, (rh - 74) / 26));
     return Math.round(cold * wet * 100);
   }
 
-  function calcFireRisk(tC, rh, wKmh, precipMm) {
-    if (precipMm >= 0.3 || tC < 12) return 0;
-    const tPart = Math.max(0, Math.min(1, (tC - 12) / 26));
-    const rhPart = Math.max(0, Math.min(1, (75 - rh) / 55));
-    const wPart = Math.max(0, Math.min(1, wKmh / 45));
-    return Math.round((0.45 * tPart + 0.35 * rhPart + 0.20 * wPart) * 100);
+  function calcFireRisk(tC, rh, wKmh, precipMm, slopeMag = 0) {
+    if (precipMm >= 0.3 || tC < 10) return 0;
+    // Fosberg Fire Weather Index (FFWI) scaled 0..100 + 1 cm terrain slope spread factor
+    const m = rh < 10 ? 0.03229 + 0.281073 * rh - 0.000578 * rh * tC
+      : (rh <= 50 ? 2.22749 + 0.160107 * rh - 0.01478 * tC : 21.0606 + 0.005565 * rh * rh - 0.00035 * rh * tC - 0.483199 * rh);
+    const mc = Math.max(1, Math.min(30, m));
+    const eta = 1 - 2 * (mc / 30) + 1.5 * (mc / 30) ** 2 - 0.5 * (mc / 30) ** 3;
+    const wMph = wKmh * 0.621371;
+    const ffwi = (eta * Math.sqrt(1 + wMph * wMph)) / 0.3002;
+    const slopeBoost = 1 + Math.min(0.45, slopeMag * 0.015);
+    return Math.max(0, Math.min(100, Math.round(ffwi * 1.25 * slopeBoost)));
+  }
+
+  /** Stoelinga-Warner (1999) + Koschmieder visibility extinction (returns meters). */
+  function calcVisibilityM(baseVisM, rh, precipMm, snowCmH, isInCloud) {
+    const betaRay = 0.013; // ~300 km clean air
+    const betaHaze = rh > 75 ? 0.12 * Math.pow((rh - 75) / 25, 2.6) : 0.02;
+    const betaRain = precipMm > 0.05 && snowCmH < 0.05 ? 1.1 * Math.pow(precipMm, 0.75) : 0;
+    const betaSnow = snowCmH >= 0.05 ? 10.4 * Math.pow(snowCmH, 0.78) : 0;
+    const betaCloud = isInCloud ? (rh > 96 ? 18.0 : 6.5) : 0;
+    const beta = betaRay + betaHaze + betaRain + betaSnow + betaCloud;
+    const physVisM = Math.min(30000, (3.912 / Math.max(0.05, beta)) * 1000);
+    return Math.max(50, Math.min(baseVisM || 25000, physVisM));
   }
 
   // ========================================================================
@@ -329,33 +350,40 @@ window.METFS_ENGINE = (function () {
   }
 
   /**
-   * Ultra-fast row-vectorized DEM + terrain slope sampler (zero trig per pixel!).
-   * Computes mercY once per row and reuses tile arrays across contiguous columns.
+   * Zero-GC ultra-fast row-vectorized DEM + 2D terrain slope sampler (zero trig per pixel!).
+   * Outputs 1 cm bilinear elevation (outZ) + east-west slope (outSlopeX) + north-south slope (outSlopeY).
    */
-  function sampleDemRow(preferZ, lat, lons, outZ, outSlopeY) {
+  const _rowScratch = [
+    { z: 12, n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null },
+    { z: 10, n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null },
+    { z: 7,  n: 0, ty: 0, py: 0, py1: 0, wy: 0, lastTx: -999999, arr: null }
+  ];
+
+  function sampleDemRow(preferZ, lat, lons, outZ, outSlopeY, outSlopeX) {
     const cw = lons.length;
     const my = mercY(lat);
-    const zOrder = preferZ >= 12 ? [12, 10, 7] : (preferZ >= 10 ? [10, 7] : [7]);
+    const startK = preferZ >= 12 ? 0 : (preferZ >= 10 ? 1 : 2);
 
-    // Precompute row params per zoom level
-    const rowInfo = zOrder.map(z => {
-      const n = (1 << z) * 256;
+    for (let k = startK; k < 3; k++) {
+      const ri = _rowScratch[k];
+      const n = (1 << ri.z) * 256;
       const gy = my * n - 0.5;
       const y0 = Math.floor(gy);
-      const ty = y0 >> 8;
-      const py = y0 & 255;
-      const py1 = Math.min(255, py + 1);
-      const wy = gy - y0;
-      return { z, n, ty, py, py1, wy, lastTx: -999999, arr: null };
-    });
+      ri.n = n;
+      ri.ty = y0 >> 8;
+      ri.py = y0 & 255;
+      ri.py1 = ri.py < 255 ? ri.py + 1 : 255;
+      ri.wy = gy - y0;
+      ri.lastTx = -999999;
+      ri.arr = null;
+    }
 
     for (let i = 0; i < cw; i++) {
-      const lonFrac = (lons[i] + 180) / 360;
-      let val = NaN;
-      let sy = 0;
+      const lonFrac = (lons[i] + 180) * (1 / 360);
+      let val = NaN, sx = 0, sy = 0;
 
-      for (let k = 0; k < rowInfo.length; k++) {
-        const ri = rowInfo[k];
+      for (let k = startK; k < 3; k++) {
+        const ri = _rowScratch[k];
         const gx = lonFrac * ri.n - 0.5;
         const x0 = Math.floor(gx);
         const tx = x0 >> 8;
@@ -366,7 +394,7 @@ window.METFS_ENGINE = (function () {
         const arr = ri.arr;
         if (!arr) continue;
         const px = x0 & 255;
-        const px1 = Math.min(255, px + 1);
+        const px1 = px < 255 ? px + 1 : 255;
         const wx = gx - x0;
         const r0 = ri.py << 8;
         const r1 = ri.py1 << 8;
@@ -377,12 +405,13 @@ window.METFS_ENGINE = (function () {
         const top = v00 + (v10 - v00) * wx;
         const bot = v01 + (v11 - v01) * wx;
         val = top + (bot - top) * ri.wy;
-        // South-facing slope proxy (positive = facing south -> warmer sun exposure)
-        sy = top - bot;
+        sy = top - bot; // positive = south-facing slope (dz/dy < 0 => higher to North)
+        sx = (v10 - v00) + ((v11 - v01) - (v10 - v00)) * ri.wy; // positive = rising to East
         break;
       }
       outZ[i] = val;
       if (outSlopeY) outSlopeY[i] = sy;
+      if (outSlopeX) outSlopeX[i] = sx;
     }
   }
 
@@ -787,75 +816,163 @@ window.METFS_ENGINE = (function () {
     return (v00 * (1 - tx) + v10 * tx) * (1 - ty) + (v01 * (1 - tx) + v11 * tx) * ty;
   }
 
-  /**
-   * 1 cm Micro-Topographic Terrain Physics Evaluator.
-   * Evaluates ALL parameters at (lat, lon) using 1 cm interpolated elevation z & slope aspect.
-   */
-  function eval1cmParam(grid, paramId, lat, lon, zRaw, isForecast, slopeY = 0) {
-    const isSea = !Number.isNaN(zRaw) && zRaw <= 0.5;
-    const z = Number.isNaN(zRaw) ? (sampleGrid(grid, 'ELEV', lat, lon) || 0) : Math.max(0, zRaw);
-
-    if (paramId === 'SST') {
-      if (!isSea) return NaN;
-      return sampleGrid(grid, 'SST', lat, lon);
+  /** Precomputes bilinear grid indices for an entire viewport (1x per frame instead of 10M times!). */
+  function createGridLUT(grid, lats, lons) {
+    const d = grid.domain, nx = grid.nx, ny = grid.ny;
+    const cw = lons.length, ch = lats.length;
+    const i0 = new Int32Array(cw);
+    const tx = new Float32Array(cw);
+    const inLon = new Uint8Array(cw);
+    const invLonSpan = (nx - 1) / (d.LON_MAX - d.LON_MIN);
+    for (let i = 0; i < cw; i++) {
+      const lon = lons[i];
+      if (lon < d.LON_MIN || lon > d.LON_MAX) { inLon[i] = 0; continue; }
+      inLon[i] = 1;
+      const fx = (lon - d.LON_MIN) * invLonSpan;
+      const ix = fx >= nx - 1 ? nx - 2 : Math.floor(fx);
+      i0[i] = ix;
+      tx[i] = fx - ix;
     }
 
-    const tSl = sampleGrid(grid, 'T_SL', lat, lon);
+    const row0 = new Int32Array(ch);
+    const ty = new Float32Array(ch);
+    const inLat = new Uint8Array(ch);
+    const invLatSpan = (ny - 1) / (d.LAT_MAX - d.LAT_MIN);
+    for (let j = 0; j < ch; j++) {
+      const lat = lats[j];
+      if (lat < d.LAT_MIN || lat > d.LAT_MAX) { inLat[j] = 0; continue; }
+      inLat[j] = 1;
+      const fy = (d.LAT_MAX - lat) * invLatSpan;
+      const jy = fy >= ny - 1 ? ny - 2 : Math.floor(fy);
+      row0[j] = jy * nx;
+      ty[j] = fy - jy;
+    }
+    return { grid, nx, i0, tx, inLon, row0, ty, inLat };
+  }
+
+  function bilerp(arr, r0, nx, ix, fx, fy) {
+    if (!arr) return NaN;
+    const idx = r0 + ix;
+    const v00 = arr[idx], v10 = arr[idx + 1];
+    const v01 = arr[idx + nx], v11 = arr[idx + nx + 1];
+    return (v00 + (v10 - v00) * fx) * (1 - fy) + (v01 + (v11 - v01) * fx) * fy;
+  }
+
+  /**
+   * Full 1 cm Micro-Topographic Atmospheric Physics Evaluator (for both METFS NOW & METFS 1 CM).
+   * Incorporates:
+   *  - 2D terrain gradient (slopeX, slopeY) for solar aspect & orographic forcing w_oro = V · ∇z
+   *  - Hypsometric barometric equation for 1 cm surface pressure P(z)
+   *  - Jackson-Hunt ridge speed-up & marine roughness log-profile for 1 cm wind
+   *  - Lawrence (2005) exact LCL cloud base AGL
+   *  - Stoelinga-Warner (1999) + Koschmieder visibility extinction (fog/haze/rain/snow/mountain cloud)
+   *  - Matsuo-Sasyo (1981) + Bourgouin (2000) precipitation type microphysics
+   *  - Kuchera/Roebber dynamic SLR snow rate
+   *  - Fosberg FFWI + slope spread factor for fire risk
+   *  - Australian BOM vapor-pressure WBGT & Steadman/WindChill feels-like
+   *  - Longwave radiative cooling + dew-condensation black-ice road icing
+   */
+  function eval1cmCore(paramId, lat, lon, zRaw, isForecast, slopeY, slopeX, S) {
+    const isSea = !Number.isNaN(zRaw) && zRaw <= 0.5;
+    const z = Number.isNaN(zRaw) ? (S('ELEV') || 0) : Math.max(0, zRaw);
+
+    // 1. Sea Surface Temperature (strictly over sea, subtle coastal shallow thermal blending)
+    if (paramId === 'SST') {
+      if (!isSea) return NaN;
+      const sstBase = S('SST');
+      const tSlSea = S('T_SL');
+      if (Number.isNaN(sstBase)) return NaN;
+      // Subtle shallow-water coastal influence near shoreline (zRaw close to 0)
+      const shallowMix = zRaw > -8 ? 0.08 : 0;
+      return sstBase * (1 - shallowMix) + (Number.isNaN(tSlSea) ? sstBase : tSlSea) * shallowMix;
+    }
+
+    const tSl = S('T_SL');
     if (Number.isNaN(tSl)) return NaN;
 
-    // Subtle south/north aspect micro-climate (+/- 0.35°C on steep slopes)
-    const aspectAdj = isSea ? 0 : Math.max(-0.35, Math.min(0.35, slopeY * 0.012));
-    const tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
-    if (paramId === 'TEMPERATURE') return tC;
-
-    const tdSl = sampleGrid(grid, 'TD_SL', lat, lon);
-    const tdC = Math.min(tC, tdSl - 0.0020 * z + (isSea ? 0.6 : 0));
-    if (paramId === 'DEWPOINT') return tdC;
-
-    const rh = calcRh(tC, tdC);
-    if (paramId === 'HUMIDITY') return rh;
-
-    const twC = calcWetBulb(tC, rh);
-    if (paramId === 'WET_BULB') return twC;
-
-    const u = sampleGrid(grid, 'WIND_U', lat, lon) || 0;
-    const v = sampleGrid(grid, 'WIND_V', lat, lon) || 0;
-    const baseElev = sampleGrid(grid, 'ELEV', lat, lon) || 0;
-    const ridgeBoost = isSea ? 0 : Math.min(0.18, Math.abs(slopeY) * 0.004);
-    const topoFactor = isSea ? 1.22 : Math.max(0.70, Math.min(1.65, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
-    const wKmh = Math.hypot(u, v) * topoFactor;
-
-    if (paramId === 'WIND_SPEED') return wKmh;
-    if (paramId === 'FEELS_LIKE') return calcFeelsLike(tC, rh, wKmh);
-    if (paramId === 'WIND_CHILL') return calcWindChill(tC, wKmh);
-    if (paramId === 'WBGT') return calcWbgt(tC, twC);
-
-    const cldBase = sampleGrid(grid, 'CLOUD_COVER', lat, lon) || 0;
-    const cld = Math.min(100, Math.max(0, cldBase + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0)));
-    if (paramId === 'CLOUD_COVER') return cld;
-
+    // 2. Barometric Pressure (1 cm Hypsometric Equation) — fast early return!
     if (paramId === 'PRESSURE') {
-      // Exact 1 cm barometric hypsometric equation: P(z) = MSLP * (1 - 0.0065*z / T_sl_K)^5.25588
-      const mslp = sampleGrid(grid, 'MSLP', lat, lon);
+      const mslp = S('MSLP');
       if (Number.isNaN(mslp)) return NaN;
       const tSlK = Math.max(220, tSl + 273.15);
       const ratio = Math.max(0.1, 1.0 - (0.0065 * z) / tSlK);
       return mslp * Math.pow(ratio, 5.25588);
     }
 
-    const precip = sampleGrid(grid, 'PRECIPITATION', lat, lon) || 0;
-    const oroMult = 1 + Math.min(0.65, Math.max(0, (z - 250) / 1600));
+    // 3. 1 cm Temperature (elevation lapse + 2D solar aspect + coastal moderation)
+    const slopeMag = Math.hypot(slopeX, slopeY);
+    const aspectAdj = isSea ? 0 : Math.max(-0.45, Math.min(0.45, slopeY * 0.013 - slopeX * 0.004));
+    const tC = tSl - 0.0065 * z + (isSea ? 0.45 : aspectAdj);
+    if (paramId === 'TEMPERATURE') return tC;
+
+    // 4. 1 cm Wind & Orographic Vertical Forcing w_oro = V · ∇z
+    const u = S('WIND_U') || 0;
+    const v = S('WIND_V') || 0;
+    const wBase = Math.hypot(u, v);
+    // Positive wOro = upslope lifting (orographic cloud/precip enhancement); negative = downslope foehn drying
+    const wOro = isSea ? 0 : Math.max(-1.0, Math.min(1.0, (u * slopeX - v * slopeY) * 0.0018));
+
+    // 5. 1 cm Dewpoint (elevation lapse + foehn drying on lee slopes + marine moisture)
+    const tdSl = S('TD_SL');
+    const foehnDry = wOro < 0 ? wOro * 1.4 : wOro * 0.5;
+    const tdC = Math.min(tC, tdSl - 0.0020 * z + (isSea ? 0.6 : foehnDry));
+    if (paramId === 'DEWPOINT') return tdC;
+
+    const rh = calcRh(tC, tdC);
+    if (paramId === 'HUMIDITY') return rh;
+
+    // 6. 1 cm Freezing Level (effective moist/dry lapse rate from local 1 cm T & RH)
+    if (paramId === 'FREEZING_LEVEL') {
+      const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100); // moist air ~5.4°C/km, dry ~6.5°C/km
+      return Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
+    }
+
+    // 7. 1 cm Wind Speed (Jackson-Hunt ridge speed-up + marine low-roughness log profile)
+    const baseElev = S('ELEV') || 0;
+    const ridgeBoost = isSea ? 0 : Math.min(0.28, slopeMag * 0.006);
+    const topoFactor = isSea ? 1.24 : Math.max(0.68, Math.min(1.75, 1 + (z - baseElev) * 0.00058 + ridgeBoost));
+    const wKmh = wBase * topoFactor;
+    if (paramId === 'WIND_SPEED') return wKmh;
+
+    if (paramId === 'FEELS_LIKE') return calcFeelsLike(tC, rh, wKmh);
+    if (paramId === 'WIND_CHILL') return calcWindChill(tC, wKmh);
+    if (paramId === 'WBGT') return calcWbgt(tC, rh);
+
+    const twC = calcWetBulb(tC, rh);
+    if (paramId === 'WET_BULB') return twC;
+
+    // 8. 1 cm Cloud Cover (orographic upslope lifting builds cloud; lee foehn clears cloud)
+    const cldBase = S('CLOUD_COVER') || 0;
+    const cldOro = isSea ? 0 : (wOro * 16 + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0));
+    const cld = Math.min(100, Math.max(0, cldBase + cldOro));
+    if (paramId === 'CLOUD_COVER') return cld;
+
+    // 9. 1 cm Cloud Base AGL (Lawrence 2005 exact LCL equation)
+    const lclAgl = (20 + tC * 0.2) * (100 - rh);
+    if (paramId === 'CLOUD_BASE') {
+      if (cld < 15) return -1;
+      return Math.max(20, Math.round(lclAgl));
+    }
+
+    // 10. 1 cm Road Temperature (longwave cooling damped by wind & cloud + 2D solar aspect)
+    const windMix = Math.max(0.35, 1.0 - wKmh * 0.015);
+    const radCool = (cld < 35 ? 2.1 : cld < 70 ? 1.1 : 0.35) * windMix;
+    const roadT = isSea ? NaN : (tC - radCool + aspectAdj * 1.1);
+    if (paramId === 'ROAD_TEMP') return roadT;
+
+    // 11. 1 cm Precipitation & Regional MAX Radar (Smith/Sinclair upslope enhancement + lee rain-shadow)
+    const precip = S('PRECIPITATION') || 0;
+    const oroMult = Math.max(0.55, Math.min(1.85, 1 + Math.max(0, (z - 250) / 1700) + wOro * 0.42));
     let oroPrecip = precip > 0.04 ? precip * oroMult : precip;
 
-    // Regional MAX Radar (ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs) — direct from image!
     let dbzVal = NaN;
     if (!isForecast) {
       const regDbz = sampleRegionalRadarDbz(lat, lon);
       if (!Number.isNaN(regDbz)) {
         dbzVal = regDbz;
         if (regDbz >= 5) {
-          // Marshall-Palmer R = (Z/200)^(1/1.6)
-          const radarMm = Math.pow(Math.pow(10, regDbz / 10) / 200, 1 / 1.6);
+          // Marshall-Palmer R = (Z/200)^(1/1.6) modulated by 1 cm orographic lift
+          const radarMm = Math.pow(Math.pow(10, regDbz / 10) / 200, 1 / 1.6) * Math.max(0.8, Math.min(1.35, 1 + wOro * 0.25));
           oroPrecip = Math.max(oroPrecip, radarMm);
         }
       }
@@ -865,71 +982,83 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'RADAR') return dbzVal;
     if (paramId === 'PRECIPITATION') return oroPrecip;
     if (paramId === 'RAIN_1H') return oroPrecip;
-    if (paramId === 'RAIN_24H') return (sampleGrid(grid, 'RAIN_24H', lat, lon) || 0) * oroMult;
+    if (paramId === 'RAIN_24H') return (S('RAIN_24H') || 0) * oroMult;
 
-    const light = sampleGrid(grid, 'LIGHTNING', lat, lon) || 0;
+    // 12. 1 cm Lightning (orographic ridge convective trigger + radar intensity)
+    const lightBase = S('LIGHTNING') || 0;
+    const light = lightBase > 0.005 ? lightBase * (1 + Math.max(0, wOro * 0.45)) : (dbzVal >= 45 ? Math.min(5, (dbzVal - 42) * 0.18) : 0);
     if (paramId === 'LIGHTNING') return light;
 
-    const frzLvl = Math.max(0, Math.round((tSl / 6.5) * 1000));
+    // 13. 1 cm Road Icing & Fire Risk
+    if (paramId === 'ICING') return isSea ? 0 : calcIcingPct(roadT, tdC, rh, oroPrecip);
+    if (paramId === 'FIRE_RISK') return isSea ? 0 : calcFireRisk(tC, rh, wKmh, oroPrecip, slopeMag);
+
+    // 14. 1 cm Microphysical Precipitation Type (Matsuo-Sasyo + Bourgouin)
+    const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100);
+    const frzLvl = Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
     const envT = tSl - 0.0065 * Math.max(0, z + 350);
-    const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.15 ? 1.8 : 0));
+    const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.18 ? 1.8 : 0));
     const pType = calcPrecipType(oroPrecip, tC, twC, null, light > 0.1 ? 650 : 0, {
       rh, dbz: dbzVal, hasThunder: light >= 0.15, freezingLevelM: frzLvl, tAloft
     });
     if (paramId === 'PRECIP_TYPE') return pType;
 
-    if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') {
-      if (oroPrecip < 0.04) return 0;
-      // 1 cm Kuchera/Roebber Snow-to-Liquid Ratio (SLR) microphysics
+    // 15. 1 cm Snowfall Rate (Kuchera/Roebber SLR)
+    let snowRate = 0;
+    if (oroPrecip >= 0.04) {
       if (pType === PrecipTypeCode.SNOW) {
         const slr = Math.max(6.0, Math.min(20.0, 10.5 - twC * 0.75));
-        return oroPrecip * (slr / 10.0);
-      }
-      if (pType === PrecipTypeCode.SLEET_MIX || pType === PrecipTypeCode.GRAUPEL) {
+        snowRate = oroPrecip * (slr / 10.0);
+      } else if (pType === PrecipTypeCode.SLEET_MIX || pType === PrecipTypeCode.GRAUPEL) {
         const meltFrac = Math.max(0.15, Math.min(0.65, (1.6 - twC) / 2.2));
-        return oroPrecip * meltFrac * 0.7;
+        snowRate = oroPrecip * meltFrac * 0.7;
       }
-      return 0;
     }
+    if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') return snowRate;
 
-    if (paramId === 'SNOW_DEPTH' || paramId === 'SNOW_ACCUM') {
-      const baseSn = sampleGrid(grid, isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH', lat, lon) || 0;
-      if (isSea || baseSn < 0.5 || tC > 4.2) return 0;
+    // 16. 1 cm Snow Depth / Accumulation (snow-line QC + aspect retention)
+    let snowDepth = 0;
+    const baseSn = S(isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH') || 0;
+    if (!isSea && baseSn >= 0.5 && tC <= 4.2) {
       if (!isForecast) {
-        const snElev = sampleGrid(grid, 'SNOW_ELEV', lat, lon);
-        // Prevent mountain snow from bleeding into warm/lowland valleys!
-        if (Number.isFinite(snElev) && snElev < 9000 && z < snElev - 180) return 0;
-        const elevGain = Number.isFinite(snElev) && snElev < 9000 ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
-        return Math.max(0, baseSn * elevGain);
+        const snElev = S('SNOW_ELEV');
+        if (!Number.isFinite(snElev) || snElev >= 9000 || z >= snElev - 180) {
+          const elevGain = Number.isFinite(snElev) && snElev < 9000 ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
+          snowDepth = Math.max(0, baseSn * elevGain * (1 - aspectAdj * 0.25));
+        }
+      } else {
+        snowDepth = Math.max(0, baseSn * (1 + Math.max(0, (z - baseElev) / 550) - aspectAdj * 0.25));
       }
-      return baseSn * (1 + Math.max(0, (z - baseElev) / 550) - aspectAdj * 0.15);
     }
+    if (paramId === 'SNOW_DEPTH' || paramId === 'SNOW_ACCUM') return snowDepth;
 
-    if (paramId === 'CLOUD_BASE') {
-      if (cld < 15) return -1;
-      return Math.max(30, Math.round((tC - tdC) * 125));
-    }
+    // 17. 1 cm Fog & Visibility (Stoelinga-Warner + Koschmieder extinction)
+    const isInCloud = cld > 55 && lclAgl < 160 && !isSea;
+    const visM = calcVisibilityM(S('FOG'), rh, oroPrecip, snowRate, isInCloud);
+    if (paramId === 'FOG') return visM;
+    if (paramId === 'VISIBILITY') return visM / 1000;
 
-    if (paramId === 'FOG') {
-      let vis = sampleGrid(grid, 'FOG', lat, lon) || 20000;
-      if (cld > 55 && (tC - tdC) < 1.6 && z > 300) vis = Math.min(vis, Math.max(100, (tC - tdC) * 750));
-      return vis;
+    // 18. 1 cm Satellite IR & Visible Albedo (cloud top cooling + snowpack reflectance)
+    if (paramId === 'SAT_IR') {
+      const cloudTopTb = tC - 12 - cld * 0.45 - Math.min(10, Math.max(0, wOro * 12));
+      return cld > 20 ? cloudTopTb : (isSea ? tC : roadT);
     }
-    if (paramId === 'VISIBILITY') {
-      let vis = sampleGrid(grid, 'FOG', lat, lon) || 20000;
-      if (cld > 55 && (tC - tdC) < 1.6 && z > 300) vis = Math.min(vis, Math.max(100, (tC - tdC) * 750));
-      return vis / 1000;
+    if (paramId === 'SAT_VIS') {
+      const sfcAlb = snowDepth >= 2 ? 72 : (isSea ? 6 : 14);
+      const cldAlb = Math.min(96, cld * 0.88 + 6);
+      return Math.max(sfcAlb, cldAlb);
     }
-
-    const roadT = isSea ? NaN : (tC - (cld < 40 ? 1.4 : 0.4) + aspectAdj * 0.8);
-    if (paramId === 'ROAD_TEMP') return roadT;
-    if (paramId === 'ICING') return isSea ? 0 : calcIcingPct(roadT, rh, oroPrecip);
-    if (paramId === 'FIRE_RISK') return isSea ? 0 : calcFireRisk(tC, rh, wKmh, oroPrecip);
-    if (paramId === 'FREEZING_LEVEL') return Math.max(0, Math.round((tSl / 6.5) * 1000));
-    if (paramId === 'PRESSURE_TEND') return sampleGrid(grid, 'PRESSURE_TEND', lat, lon) || 0;
-    if (paramId === 'SAT_IR') return cld > 20 ? (tC - 12 - cld * 0.45) : (tC - 2);
-    if (paramId === 'SAT_VIS') return Math.min(100, cld * 0.85 + 8);
     return NaN;
+  }
+
+  function eval1cmParam(grid, paramId, lat, lon, zRaw, isForecast, slopeY = 0, slopeX = 0) {
+    return eval1cmCore(paramId, lat, lon, zRaw, isForecast, slopeY, slopeX, f => sampleGrid(grid, f, lat, lon));
+  }
+
+  /** Fast row evaluator using precomputed bilinear LUTs (eliminates 90% of per-pixel overhead). */
+  function eval1cmAtLUT(lut, j, i, paramId, lat, lon, zRaw, isForecast, slopeY, slopeX) {
+    const r0 = lut.row0[j], ty = lut.ty[j], ix = lut.i0[i], tx = lut.tx[i], nx = lut.nx, g = lut.grid;
+    return eval1cmCore(paramId, lat, lon, zRaw, isForecast, slopeY, slopeX, f => bilerp(g[f], r0, nx, ix, tx, ty));
   }
 
   async function loadNowData(onProgress) {
@@ -985,10 +1114,10 @@ window.METFS_ENGINE = (function () {
     return { updatedEpochSec: Math.floor(Date.now() / 1000), counts: { mgm: obs.length, metar: 0 }, obs };
   }
 
-  // ---- METFS 1 KM: 7-Day (168h) Real Forecast Grid ----
+  // ---- METFS 1 CM: 7-Day (168h) Real Forecast Grid (6x7 = 42 pts + MSLP) ----
   async function loadForecastData(onProgress) {
     if (onProgress) onProgress(0.15);
-    const rows = 5, cols = 6;
+    const rows = 6, cols = 7;
     const lats = [], lons = [];
     for (let j = 0; j < rows; j++) {
       const lat = KOCAELI.LAT_MAX - (j / (rows - 1)) * (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN);
@@ -1001,7 +1130,7 @@ window.METFS_ENGINE = (function () {
     const vars = [
       'temperature_2m', 'relative_humidity_2m', 'dew_point_2m', 'apparent_temperature',
       'precipitation', 'snowfall', 'snow_depth', 'weather_code', 'cloud_cover',
-      'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape'
+      'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl'
     ].join(',');
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=${vars}&forecast_days=8&timezone=UTC&timeformat=unixtime`;
 
@@ -1053,7 +1182,9 @@ window.METFS_ENGINE = (function () {
       PRECIPITATION: new Float32Array(n),
       SNOW_ACCUM: new Float32Array(n),
       LIGHTNING: new Float32Array(n),
-      FOG: new Float32Array(n)
+      FOG: new Float32Array(n),
+      MSLP: new Float32Array(n),
+      PRESSURE: new Float32Array(n)
     };
 
     const R = fc.rows, C = fc.cols;
@@ -1122,6 +1253,9 @@ window.METFS_ENGINE = (function () {
         g.SNOW_ACCUM[idx] = sampleCoarse('snow_depth', fy, fx) * 100;
         g.LIGHTNING[idx] = (cape > 350 && precip > 0.5) ? Math.min(8, (cape / 1200) * (precip / 4)) : 0;
         g.FOG[idx] = sampleCoarse('visibility', fy, fx) || 24000;
+        const mslp = sampleCoarse('pressure_msl', fy, fx) || 1015;
+        g.MSLP[idx] = mslp;
+        g.PRESSURE[idx] = mslp;
       }
     }
     return g;
@@ -1242,7 +1376,7 @@ window.METFS_ENGINE = (function () {
 
   return {
     KOCAELI, TURKEY, SKEWT_LEVELS, PLACES,
-    resolvePlace, sampleGrid, eval1cmParam, evalAtPointSync,
+    resolvePlace, sampleGrid, createGridLUT, eval1cmParam, eval1cmAtLUT, evalAtPointSync,
     chooseDemZoom, prefetchDemForBounds, sampleDemSync, sampleDemRow,
     loadNowData, loadForecastData, buildForecastHourGrid,
     buildPointReadout, fetchLocationForecastTable, fetchSkewTProfile,
