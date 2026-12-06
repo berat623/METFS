@@ -754,8 +754,8 @@
     const scr = document.getElementById('ensemble-screen');
     scr.classList.remove('hidden');
     document.getElementById('ens-title').textContent = `ENSEMBLE · ${loc.locationName}`;
-    document.getElementById('ens-subtitle').textContent = `METFS 1 CM ENS (P01–P20) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
-    ensHoverBar.textContent = '20 üyeli METFS 1 CM Ensemble senaryoları hesaplanıyor...';
+    document.getElementById('ens-subtitle').textContent = `METFS 1 CM ENS (P01–P30) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    ensHoverBar.textContent = '30 üyeli METFS 1 CM Ensemble senaryoları hesaplanıyor...';
     if (ensTooltip) ensTooltip.classList.add('hidden');
     ensSummaryEl.innerHTML = '';
     state.ensHoverIdx = -1;
@@ -769,10 +769,10 @@
         tbl = await Engine.fetchLocationForecastTable(loc.lat, loc.lon, loc.locationName, loc.elevationM);
         state.detailTable = tbl;
       }
-      state.ensData = Engine.buildMetfsEnsemble20(tbl);
+      state.ensData = Engine.buildMetfsEnsemble30(tbl);
       renderEnsembleSummaryAndChips();
       renderEnsembleUI();
-      ensHoverBar.textContent = 'Tüm P01–P20 senaryolarının değerlerini görmek için grafik üzerinde gezinin veya dokunun.';
+      ensHoverBar.textContent = 'Tüm P01–P30 senaryolarının değerlerini görmek için grafik üzerinde gezinin veya dokunun.';
     } catch (e) {
       ensHoverBar.textContent = 'Ensemble hesaplanamadı: ' + (e.message || e);
     }
@@ -800,7 +800,7 @@
       <div class="ens-kpi">
         <span class="ens-kpi-lbl">7g Ort. Sıcaklık Aralığı</span>
         <span class="ens-kpi-val">${minMeanT.toFixed(1)}° / ${maxMeanT.toFixed(1)}°C</span>
-        <span class="ens-kpi-sub">Kontrol + 20 üye (P01–P20)</span>
+        <span class="ens-kpi-sub">Kontrol + 30 üye (P01–P30)</span>
       </div>
       <div class="ens-kpi">
         <span class="ens-kpi-lbl">7g Toplam Yağış (Ort.)</span>
@@ -810,7 +810,7 @@
       <div class="ens-kpi">
         <span class="ens-kpi-lbl">Maks. Yağış / Kar Olasılığı</span>
         <span class="ens-kpi-val">%${Math.round(maxPop)} / %${Math.round(maxSnowP)}</span>
-        <span class="ens-kpi-sub">20 üye içinde eşik aşımı</span>
+        <span class="ens-kpi-sub">30 üye içinde eşik aşımı</span>
       </div>
       <div class="ens-kpi">
         <span class="ens-kpi-lbl">Ensemble Yayılımı (σ)</span>
@@ -820,7 +820,7 @@
     `;
 
     const chips = [
-      { id: 'ALL', label: 'Tümü (20)', color: '#38BDF8' },
+      { id: 'ALL', label: 'Tümü (30)', color: '#38BDF8' },
       { id: 'MEAN', label: 'Ortalama', color: '#EF4444' },
       { id: 'CTRL', label: 'Kontrol', color: '#F59E0B' },
       ...ens.members.map(m => ({ id: m.id, label: m.id, color: m.color }))

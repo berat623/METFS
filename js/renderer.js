@@ -1520,12 +1520,12 @@ window.METFS_RENDERER = (function () {
     }
   }
 
-  // ---- Interactive 20-Member METFS 1 CM Ensemble Plume Chart Renderer (GEFS / ECMWF ENS Style) ----
+  // ---- Interactive 30-Member METFS 1 CM Ensemble Plume Chart Renderer (GEFS / ECMWF ENS Style) ----
   function drawEnsemblePlume(canvas, ens, opts) {
     if (!canvas || !ens || !ens.hours) return null;
     const isDark = Boolean(opts?.isDark);
     const pMode = opts?.precipMode || 'hourly'; // 'hourly' | 'cum'
-    const selectedMember = opts?.selectedMember || 'ALL'; // 'ALL' | 'CTRL' | 'MEAN' | 'P01'..'P20'
+    const selectedMember = opts?.selectedMember || 'ALL'; // 'ALL' | 'CTRL' | 'MEAN' | 'P01'..'P30'
     const hoveredMember = opts?.hoveredMember || null;    // dynamic curve closest to cursor
     const hoverIdx = opts?.hoverIdx ?? -1;
 
@@ -1628,7 +1628,7 @@ window.METFS_RENDERER = (function () {
     ctx.font = '700 11.5px Poppins, sans-serif';
     ctx.fillStyle = titleCol;
     ctx.fillText(
-      plotW < 360 ? '2 m Sıcaklık Ensemble (°C) — P01..P20' : '2 m Sıcaklık Ensemble (°C) — P01..P20 + Kontrol + Ort.',
+      plotW < 360 ? '2 m Sıcaklık Ensemble (°C) — P01..P30' : '2 m Sıcaklık Ensemble (°C) — P01..P30 + Kontrol + Ort.',
       padL, 7
     );
 
@@ -1652,7 +1652,7 @@ window.METFS_RENDERER = (function () {
       : (selectedMember.startsWith('P') ? selectedMember : null);
     const hasFilterFocus = Boolean(focusMemberId || selectedMember === 'CTRL' || selectedMember === 'MEAN');
 
-    // 20 Member Spaghetti Lines (P01..P20)
+    // 30 Member Spaghetti Lines (P01..P30)
     for (let m = 0; m < ens.members.length; m++) {
       const mem = ens.members[m];
       if (focusMemberId === mem.id) continue; // draw focused member last on top!
@@ -1662,8 +1662,8 @@ window.METFS_RENDERER = (function () {
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = mem.color;
-      ctx.globalAlpha = hasFilterFocus ? 0.18 : 0.56;
-      ctx.lineWidth = 1.1;
+      ctx.globalAlpha = hasFilterFocus ? 0.14 : 0.48;
+      ctx.lineWidth = 1.05;
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -1770,7 +1770,7 @@ window.METFS_RENDERER = (function () {
       }
     }
 
-    // 20 Member Precipitation Spaghetti Curves
+    // 30 Member Precipitation Spaghetti Curves
     for (let m = 0; m < ens.members.length; m++) {
       const mem = ens.members[m];
       if (focusMemberId === mem.id) continue;
@@ -1781,8 +1781,8 @@ window.METFS_RENDERER = (function () {
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = mem.color;
-      ctx.globalAlpha = hasFilterFocus ? 0.16 : 0.48;
-      ctx.lineWidth = 1.0;
+      ctx.globalAlpha = hasFilterFocus ? 0.13 : 0.42;
+      ctx.lineWidth = 0.95;
       ctx.stroke();
     }
     ctx.globalAlpha = 1;

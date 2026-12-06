@@ -1865,7 +1865,7 @@ input[type="checkbox"].m3-switch:checked::after {
   left: 10px;
   z-index: 30;
   pointer-events: none;
-  width: 392px;
+  width: 454px;
   max-width: calc(100% - 12px);
   background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(10px);
@@ -1925,7 +1925,7 @@ html.dark-theme .ens-tooltip {
 }
 .ens-tt-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 3px 4px;
 }
 .ens-tt-item {
@@ -2016,10 +2016,11 @@ html.dark-theme .ens-tooltip {
   .ens-body { padding: 8px 10px 24px; gap: 9px; }
   #ens-canvas { height: 450px; }
   .ens-hover-bar { font-size: 11px; padding: 6px 9px; }
-  .ens-tooltip { width: 320px; padding: 6px 8px; }
-  .ens-tt-grid { gap: 2px 3px; }
-  .ens-tt-row1 { font-size: 10px; }
-  .ens-tt-row2 { font-size: 9px; }
+  .ens-tooltip { width: 344px; padding: 6px 7px; }
+  .ens-tt-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+  .ens-tt-item { padding: 2px 3px; }
+  .ens-tt-row1 { font-size: 9.2px; }
+  .ens-tt-row2 { font-size: 8.6px; }
   .point-actions .detail-btn { font-size: 11.5px; padding: 8px 6px; }
   .point-actions .detail-btn .material-symbols-rounded { font-size: 16px; }
 }
