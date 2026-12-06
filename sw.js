@@ -1,4 +1,4 @@
-const CACHE = 'metfs-web-v13';
+const CACHE = 'metfs-web-v14';
 const ASSETS = [
   './',
   './index.html',

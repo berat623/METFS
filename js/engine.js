@@ -473,18 +473,20 @@ window.METFS_ENGINE = (function () {
     brs: { px: [1.32132773, 0.0103035425, 229.125491], py: [0.0187964242, -1.32306246, 394.920997] }
   };
 
-  // Standard 250 km MGM regional radar centers (center pixel ~330, 390, scale 1.32 px/km)
+  // City-marker calibrated MGM regional radar tower centers (RMS 1.3–2.4 px, center 329.5/389.5, scale 1.314 px/km)
   const RADAR_CENTERS = {
-    blk: [39.619, 27.926],
-    izm: [38.308, 26.885],
-    mgl: [37.215, 28.364],
-    ant: [36.890, 30.800],
-    zng: [41.450, 31.780],
-    smn: [41.280, 36.330],
-    trb: [41.000, 39.720],
-    erz: [39.900, 41.270],
-    krm: [37.180, 33.220],
-    svs: [39.750, 37.020]
+    ist: [41.3534, 28.3493],
+    brs: [40.5495, 29.8980],
+    blk: [39.7489, 27.6141],
+    zng: [41.1889, 31.7952],
+    izm: [38.3262, 26.9984],
+    mgl: [36.8906, 28.3266],
+    ant: [36.2673, 30.4397],
+    smn: [41.3147, 36.0401],
+    trb: [41.0744, 39.4761],
+    erz: [40.1637, 41.5482],
+    krm: [37.2392, 33.1329],
+    svs: [39.7676, 36.8618]
   };
 
   let decodedRegionalRadars = [];
@@ -511,7 +513,7 @@ window.METFS_ENGINE = (function () {
     const ctr = RADAR_CENTERS[site];
     if (!ctr) return null;
     const [e, n] = aeKm(lat, lon, ctr[0], ctr[1]);
-    return [330.0 + e * 1.32, 390.0 - n * 1.32];
+    return [329.5 + e * 1.314, 389.5 - n * 1.314];
   }
 
   function decodeRadarImage(site, img) {
@@ -544,7 +546,7 @@ window.METFS_ENGINE = (function () {
     }
     if (satCount < 140) return null;
 
-    // 2. Classify map area (x=0..660, y=61..h) with 5-bit color cube cache
+    // 2. Classify map area (x=0..660, y=61..h) with strict MgmRadar.kt saturation gate + range disk
     const out = new Float32Array(w * h);
     out.fill(NaN);
     const unknown = new Uint8Array(w * h);
@@ -565,13 +567,20 @@ window.METFS_ENGINE = (function () {
         const d = dr * dr + dg * dg + db * db;
         if (d < bgBest) { bgBest = d; bgIn = RADAR_BG[k][1]; }
       }
-      if (bgBest < 2200 && bgBest <= best) return bgIn ? -1 : NaN;
-      if (best < 3600) return lgDbz[bestK];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+      const saturated = (mx - mn) >= 70;
+      if (saturated && best < bgBest && best <= 3025) return lgDbz[bestK]; // 55^2
+      if (bgBest <= 1156) return bgIn ? -1 : NaN; // 34^2
       return -999;
     }
 
+    const rMax2 = 327.5 * 327.5;
     for (let y = 61; y < h; y++) {
+      const dyC = y - 389.5;
+      const dyC2 = dyC * dyC;
       for (let x = 0; x < 660; x++) {
+        const dxC = x - 329.5;
+        if (dxC * dxC + dyC2 > rMax2) continue;
         if (x < 46 && y > h - 46) continue; // MGM logo
         const pIdx = y * w + x;
         const idx4 = pIdx * 4;
@@ -584,34 +593,103 @@ window.METFS_ENGINE = (function () {
       }
     }
 
-    // 3. Clean map overlays (borders, rings, city names) from 3x3 neighborhood
+    // 3. Heal map overlays (coastlines, range rings, city labels/diamonds) in Z-space (7x7 neighborhood)
     const filled = new Float32Array(out);
-    for (let y = 63; y < h - 2; y++) {
-      for (let x = 2; x < 658; x++) {
+    for (let y = 64; y < h - 3; y++) {
+      for (let x = 3; x < 657; x++) {
         const i = y * w + x;
         if (!unknown[i]) continue;
-        let dbzSum = 0, nEcho = 0, nCov = 0;
-        for (let dy = -2; dy <= 2; dy++) {
-          for (let dx = -2; dx <= 2; dx++) {
-            const j = (y + dy) * w + (x + dx);
+        let zSum = 0, nEcho = 0, nCov = 0, nOut = 0;
+        for (let dy = -3; dy <= 3; dy++) {
+          const row = (y + dy) * w;
+          for (let dx = -3; dx <= 3; dx++) {
+            const j = row + x + dx;
             if (unknown[j]) continue;
             const v = out[j];
-            if (!Number.isNaN(v)) {
+            if (Number.isNaN(v)) nOut++;
+            else {
               nCov++;
-              if (v > 0) { nEcho++; dbzSum += v; }
+              if (v > 0) { nEcho++; zSum += Math.pow(10, v * 0.1); }
             }
           }
         }
-        filled[i] = nCov === 0 ? NaN : (nEcho * 2 >= nCov ? dbzSum / nEcho : -1);
+        filled[i] = (nCov === 0 || nOut > nCov)
+          ? NaN
+          : (nEcho * 2 >= nCov ? 10 * Math.log10(zSum / nEcho) : -1);
       }
     }
 
-    // Bounding box in lat/lon for fast early rejection
-    const ctr = RADAR_CENTERS[site] || (site === 'ist' ? [41.02, 28.97] : [40.18, 29.06]);
+    // 4. Despeckle isolated JPEG compression noise & thin 1px horizontal interference spokes
+    const clean = new Float32Array(filled);
+    for (let y = 63; y < h - 2; y++) {
+      for (let x = 2; x < 658; x++) {
+        const i = y * w + x;
+        const v = filled[i];
+        if (!(v > 0)) continue;
+        let n8 = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const rOff = (y + dy) * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            if (filled[rOff + x + dx] > 0) n8++;
+          }
+        }
+        const nVert = (filled[(y - 1) * w + x] > 0 ? 1 : 0) + (filled[(y + 1) * w + x] > 0 ? 1 : 0);
+        if ((n8 < 3 && v < 26) || (nVert === 0 && v < 24)) {
+          clean[i] = -1;
+        } else if (v < 11) {
+          let n25 = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            const rOff = (y + dy) * w;
+            for (let dx = -2; dx <= 2; dx++) {
+              if (filled[rOff + x + dx] > 0) n25++;
+            }
+          }
+          if (n25 < 5) clean[i] = -1;
+        }
+      }
+    }
+
+    // 5. Separable 3x3 peak-preserving Gaussian field for silky HD Catmull-Rom upsampling
+    // Stores NaN outside radar range, 0 for dry-in-range, continuous [0..72] dBZ inside echoes
+    const tmp = new Float32Array(w * h);
+    tmp.fill(NaN);
+    for (let y = 62; y < h - 1; y++) {
+      const rOff = y * w;
+      for (let x = 2; x < 658; x++) {
+        const c0 = clean[rOff + x];
+        if (Number.isNaN(c0)) continue;
+        const vL = clean[rOff + x - 1];
+        const vR = clean[rOff + x + 1];
+        const aC = c0 > 0 ? c0 : 0;
+        const aL = Number.isNaN(vL) ? aC : (vL > 0 ? vL : 0);
+        const aR = Number.isNaN(vR) ? aC : (vR > 0 ? vR : 0);
+        tmp[rOff + x] = (aL + 2 * aC + aR) * 0.25;
+      }
+    }
+    const smooth = new Float32Array(w * h);
+    smooth.fill(NaN);
+    for (let y = 62; y < h - 1; y++) {
+      const rOff = y * w;
+      for (let x = 2; x < 658; x++) {
+        const aC = tmp[rOff + x];
+        if (Number.isNaN(aC)) continue;
+        const vU = tmp[rOff - w + x];
+        const vD = tmp[rOff + w + x];
+        const aU = Number.isNaN(vU) ? aC : vU;
+        const aD = Number.isNaN(vD) ? aC : vD;
+        let gVal = (aU + 2 * aC + aD) * 0.25;
+        const orig = clean[rOff + x];
+        if (orig >= 18) gVal = Math.max(gVal, orig * 0.94);
+        smooth[rOff + x] = gVal < 1.2 ? 0 : gVal;
+      }
+    }
+
+    const ctr = RADAR_CENTERS[site] || [40.55, 29.90];
     return {
-      site, w, h, dbz: filled,
-      latMin: ctr[0] - 2.6, latMax: ctr[0] + 2.6,
-      lonMin: ctr[1] - 3.4, lonMax: ctr[1] + 3.4
+      site, w, h, dbz: smooth,
+      latMin: ctr[0] - 2.45, latMax: ctr[0] + 2.45,
+      lonMin: ctr[1] - 3.25, lonMax: ctr[1] + 3.25
     };
   }
 
@@ -630,25 +708,84 @@ window.METFS_ENGINE = (function () {
     return decodedRegionalRadars;
   }
 
-  /** Samples MAX reflectivity (dBZ) across all covering regional radars (ist, brs, blk, etc.). */
+  function catmullRom1D(p0, p1, p2, p3, t) {
+    const t2 = t * t, t3 = t2 * t;
+    return 0.5 * (
+      (2 * p1) +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3
+    );
+  }
+
+  /**
+   * HD Clamped Catmull-Rom Bicubic regional MAX reflectivity sampler across all 12 MGM radars.
+   * Prefers near-range radars (< 210 km) to avoid distant high-beam smearing & feathers outer rim.
+   * Returns NaN outside radar coverage, -1 for covered-dry, or continuous smooth dBZ [0..72].
+   */
   function sampleRegionalRadarDbz(lat, lon) {
     if (!decodedRegionalRadars.length) return NaN;
-    let maxDbz = NaN;
-    let covered = false;
+    let bestNear = -1, hasNear = false;
+    let bestFar = -1, hasFar = false;
+
     for (let r = 0; r < decodedRegionalRadars.length; r++) {
       const rad = decodedRegionalRadars[r];
       if (lat < rad.latMin || lat > rad.latMax || lon < rad.lonMin || lon > rad.lonMax) continue;
       const xy = radarLatLonToPx(rad.site, lat, lon);
       if (!xy) continue;
-      const x = Math.round(xy[0]), y = Math.round(xy[1]);
-      if (x < 1 || x >= 659 || y < 62 || y >= rad.h - 1) continue;
-      const v = rad.dbz[y * rad.w + x];
-      if (Number.isNaN(v)) continue;
-      covered = true;
-      if (v > 0 && (Number.isNaN(maxDbz) || v > maxDbz)) maxDbz = v;
+      const fx = xy[0], fy = xy[1];
+      if (fx < 3 || fx >= 656 || fy < 64 || fy >= rad.h - 3) continue;
+      const dxC = fx - 329.5, dyC = fy - 389.5;
+      const dist2 = dxC * dxC + dyC * dyC;
+      if (dist2 > 325.5 * 325.5) continue;
+
+      const x1 = Math.floor(fx), y1 = Math.floor(fy);
+      const tx = fx - x1, ty = fy - y1;
+      const w = rad.w, dbz = rad.dbz;
+      const r1 = y1 * w, r2 = r1 + w;
+      const c11 = dbz[r1 + x1], c21 = dbz[r1 + x1 + 1];
+      const c12 = dbz[r2 + x1], c22 = dbz[r2 + x1 + 1];
+
+      // Fast check: coverage & all-dry shortcut (zero bicubic work in clear sky!)
+      const n11 = Number.isNaN(c11), n21 = Number.isNaN(c21), n12 = Number.isNaN(c12), n22 = Number.isNaN(c22);
+      if (n11 && n21 && n12 && n22) continue;
+
+      const isNear = dist2 <= 275 * 275; // <= ~210 km high-detail low-level scan
+      if (isNear) hasNear = true; else hasFar = true;
+
+      const v11 = n11 ? 0 : c11, v21 = n21 ? 0 : c21, v12 = n12 ? 0 : c12, v22 = n22 ? 0 : c22;
+      const maxIn = Math.max(v11, v21, v12, v22);
+      if (maxIn <= 0) continue; // completely dry 2x2 neighborhood
+
+      const minIn = Math.min(v11, v21, v12, v22);
+      const r0 = r1 - w, r3 = r2 + w;
+      const g = (idx, fb) => { const v = dbz[idx]; return Number.isNaN(v) ? fb : v; };
+
+      const q0 = catmullRom1D(g(r0 + x1 - 1, v11), g(r0 + x1, v11), g(r0 + x1 + 1, v21), g(r0 + x1 + 2, v21), tx);
+      const q1 = catmullRom1D(g(r1 + x1 - 1, v11), v11, v21, g(r1 + x1 + 2, v21), tx);
+      const q2 = catmullRom1D(g(r2 + x1 - 1, v12), v12, v22, g(r2 + x1 + 2, v22), tx);
+      const q3 = catmullRom1D(g(r3 + x1 - 1, v12), g(r3 + x1, v12), g(r3 + x1 + 1, v22), g(r3 + x1 + 2, v22), tx);
+
+      let val = catmullRom1D(q0, q1, q2, q3, ty);
+      if (val < minIn) val = minIn;
+      else if (val > maxIn) val = maxIn;
+
+      // Smooth outer rim feathering (238..248 km) to eliminate circular hard boundaries
+      if (dist2 > 312 * 312) {
+        const dist = Math.sqrt(dist2);
+        const rim = Math.max(0, Math.min(1, (325.5 - dist) / 13.5));
+        val *= rim;
+      }
+
+      if (val > 0) {
+        if (isNear) { if (val > bestNear) bestNear = val; }
+        else { if (val > bestFar) bestFar = val; }
+      }
     }
-    if (!covered) return NaN;
-    return Number.isNaN(maxDbz) ? -1 : maxDbz;
+
+    if (hasNear) return bestNear > 0 ? bestNear : -1;
+    if (hasFar) return bestFar > 0 ? bestFar : -1;
+    return NaN;
   }
 
   // ========================================================================
@@ -663,6 +800,7 @@ window.METFS_ENGINE = (function () {
       WIND_U: new Float32Array(n),
       WIND_V: new Float32Array(n),
       PRECIPITATION: new Float32Array(n),
+      LIVE_PRECIP: new Float32Array(n),
       FOG: new Float32Array(n),
       CLOUD_COVER: new Float32Array(n),
       PRESSURE_TEND: new Float32Array(n),
@@ -700,13 +838,30 @@ window.METFS_ENGINE = (function () {
       const rad = (wd * Math.PI) / 180;
       const p1 = o.p1 || (o.p10 ? o.p10 * 4 : 0);
       const p24 = o.p24 || p1;
-      const wx = (o.wx || '').toUpperCase();
+      const wx = (o.wx || '').toUpperCase().trim();
+      const wxToks = wx ? wx.split(/\s+/) : [];
+      const wxHeavy = wxToks.some(tk =>
+        tk === 'Y' || tk === 'KY' || tk === 'SY' || tk === 'YKY' || tk === 'K' ||
+        tk === 'RA' || tk === '+RA' || tk === 'SN' || tk === '+SN' || tk === 'SHRA' || tk === 'SHSN' || tk === 'TSRA' || tk === 'GR'
+      );
+      const wxLight = wxToks.some(tk =>
+        tk === 'HY' || tk === 'HHY' || tk === 'HSY' || tk === 'HKY' || tk === 'KKY' ||
+        tk === '-RA' || tk === '-SN' || tk === '-SHRA' || tk === '-SHSN' || tk === 'DZ' || tk === '-DZ' || tk === 'GS'
+      );
+      let hasLiveObs = false, liveP = 0;
+      if (o.p10 != null) {
+        hasLiveObs = true;
+        liveP = o.p10 > 0 ? Math.min(40, o.p10 * 6.0) : 0;
+      } else if (wx) {
+        hasLiveObs = true;
+        liveP = wxHeavy ? 1.4 : (wxLight ? 0.35 : 0);
+      }
       let cloud = 30;
-      if (wx.includes('CB') || wx.includes('Y') || wx.includes('K') || wx.includes('S') || p1 > 0.1) cloud = 92;
+      if (wx.includes('CB') || wxHeavy || wxLight || p1 > 0.1) cloud = 92;
       else if (wx.includes('AB') || wx.includes('PB')) cloud = 45;
-      else if (wx.includes('A')) cloud = 10;
+      else if (wx === 'A') cloud = 10;
       else if (rh > 85) cloud = 78;
-      const hasTS = wx.includes('G') || wx.includes('TS') ? 1 : 0;
+      const hasTS = wxToks.some(tk => tk.includes('TS') || tk === 'G' || tk === 'GSY' || tk === 'KGSY') ? 1 : 0;
       return {
         la: o.la, lo: o.lo, el,
         tSl: o.t + 0.0065 * el,
@@ -714,7 +869,7 @@ window.METFS_ENGINE = (function () {
         u: -w * Math.sin(rad),
         v: -w * Math.cos(rad),
         p: o.p || 1015,
-        p1, p24,
+        p1, p24, liveP, hasLiveObs,
         sn: o.sn || 0,
         sst: o.sst,
         vis: o.vis != null ? o.vis : (rh > 95 ? 1800 : 20000),
@@ -734,6 +889,9 @@ window.METFS_ENGINE = (function () {
     const isWide = (domain.LON_MAX - domain.LON_MIN) > 5;
     const radiusDeg = isWide ? 0.42 : 0.16;
     const inv2R2 = 1 / (2 * radiusDeg * radiusDeg);
+    const liveRadiusDeg = isWide ? 0.13 : 0.08;
+    const inv2LiveR2 = 1 / (2 * liveRadiusDeg * liveRadiusDeg);
+    const liveCut2 = liveRadiusDeg * liveRadiusDeg * 6.25;
     const searchCells = isWide ? 2 : 1;
 
     for (let j = 0; j < ny; j++) {
@@ -746,6 +904,7 @@ window.METFS_ENGINE = (function () {
 
         let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, pSum = 0, elSum = 0;
         let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
+        let liveW = 0, liveSum = 0;
         let snW = 0, snSum = 0, snMinElev = 9999;
         let sstW = 0, sstSum = 0;
 
@@ -767,6 +926,11 @@ window.METFS_ENGINE = (function () {
               p1Sum += o.p1 * wgt; p24Sum += o.p24 * wgt;
               visSum += o.vis * wgt;
               cldSum += o.cloud * wgt; tsSum += o.hasTS * wgt;
+              if (o.hasLiveObs && d2 <= liveCut2) {
+                const lw = Math.exp(-d2 * inv2LiveR2);
+                liveW += lw;
+                liveSum += o.liveP * lw;
+              }
               if (o.sn > 0 && d2 <= 0.38 * 0.38) {
                 const sw = Math.exp(-d2 / (2 * 0.16 * 0.16));
                 snW += sw;
@@ -807,7 +971,9 @@ window.METFS_ENGINE = (function () {
         grid.WIND_U[idx] = u;
         grid.WIND_V[idx] = v;
         grid.WIND_SPEED[idx] = wKmh;
-        grid.PRECIPITATION[idx] = p1Sum / wSum;
+        const liveVal = liveW > 0.02 ? (liveSum / (liveW + 0.25)) : 0;
+        grid.LIVE_PRECIP[idx] = liveVal;
+        grid.PRECIPITATION[idx] = liveVal;
         grid.RAIN_1H[idx] = p1Sum / wSum;
         grid.RAIN_24H[idx] = p24Sum / wSum;
         grid.SNOW_DEPTH[idx] = snW > 0.02 ? (snSum / snW) : 0;
@@ -1007,24 +1173,21 @@ window.METFS_ENGINE = (function () {
     const roadT = isSea ? NaN : (tC - radCool + aspectAdj * 1.1);
     if (paramId === 'ROAD_TEMP') return roadT;
 
-    // 11. 1 cm Precipitation (Smith-Barstad 2004 moisture-flux orographic lift + seeder-feeder + lee rain-shadow)
-    const precip = S('PRECIPITATION') || 0;
+    // 11. 1 cm Precipitation & HD Regional MAX Radar (NOW) vs Phased Simulated Radar (Forecast)
     const mslpLocal = S('MSLP') || 1015;
     const pSurf = mslpLocal * Math.pow(Math.max(0.1, 1 - (0.0065 * z) / Math.max(220, tSl + 273.15)), 5.25588);
     // Clausius-Clapeyron vapor pressure & specific humidity qv (g/kg)
     const esTd = 6.1094 * Math.exp((17.625 * tdC) / (243.04 + tdC));
     const qv = (622 * esTd) / Math.max(300, pSurf);
     const moistFactor = Math.max(0.3, Math.min(1.6, qv / 6.5));
-    // Seeder-feeder bonus when terrain pierces the LCL cloud layer during precipitation
-    const seederFeeder = (!isSea && precip >= 0.05 && lclAgl < 260 && z > 200)
-      ? (1 + Math.min(0.32, ((260 - lclAgl) / 260) * 0.32)) : 1.0;
     // Upslope enhancement modulated by moisture flux; lee-side exponential rain shadow
     const slopeFactor = wOro >= 0
       ? (1 + wOro * 0.52 * moistFactor)
       : Math.exp(0.55 * wOro);
     const elevFactor = 1 + Math.min(0.45, Math.max(0, (z - 250) / 2200));
-    const oroMult = Math.max(0.45, Math.min(2.15, elevFactor * slopeFactor * seederFeeder));
-    let oroPrecip = precip > 0.03 ? precip * oroMult : precip;
+    const seederFactor = (!isSea && lclAgl < 260 && z > 200)
+      ? (1 + Math.min(0.32, ((260 - lclAgl) / 260) * 0.32)) : 1.0;
+    const oroMult = Math.max(0.45, Math.min(2.15, elevFactor * slopeFactor * seederFactor));
 
     const capeVal = isForecast ? (S('CAPE') || 0) : ((S('LIGHTNING') || 0) > 0.1 ? 650 : 0);
     const lightBase = S('LIGHTNING') || 0;
@@ -1033,20 +1196,44 @@ window.METFS_ENGINE = (function () {
     const envT = tSl - 0.0065 * Math.max(0, z + 350);
     const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.18 ? 1.8 : 0));
 
-    // Regional MAX Radar (NOW) vs Phased Simulated Radar (METFS 1 CM Forecast)
+    let oroPrecip = 0;
     let dbzVal = NaN;
-    if (!isForecast) {
+    if (isForecast) {
+      const precip = S('PRECIPITATION') || 0;
+      oroPrecip = precip > 0.03 ? precip * oroMult : precip;
+    } else {
+      // METFS NOW: Strictly LIVE precipitation driven by HD 1 cm Regional MAX Radar + tight 10-min live gauges!
+      const liveGauge = S('LIVE_PRECIP') || 0;
       const regDbz = sampleRegionalRadarDbz(lat, lon);
       if (!Number.isNaN(regDbz)) {
-        dbzVal = regDbz;
-        if (regDbz >= 5) {
-          const radarMm = Math.pow(Math.pow(10, regDbz / 10) / 200, 1 / 1.6) * Math.max(0.8, Math.min(1.35, 1 + wOro * 0.25));
-          oroPrecip = Math.max(oroPrecip, radarMm);
+        if (regDbz >= 5.0) {
+          // 1 cm micro-topographic radar downscaling: windward seeder-feeder + lee shadow + bright band
+          const edgeFade = Math.min(1.0, (regDbz - 5.0) / 7.0);
+          const oroDbzShift = isSea ? 0 : (wOro >= 0 ? wOro * 3.8 * moistFactor : wOro * 2.6);
+          const sfDbzBoost = (!isSea && lclAgl < 260 && z > 200) ? ((260 - lclAgl) / 260) * 2.2 : 0;
+          const bbBoost = (!isSea && twC > 0.1 && twC < 1.5) ? (1.4 * Math.sin(((twC - 0.1) / 1.4) * Math.PI)) : 0;
+          dbzVal = Math.max(5.0, Math.min(72.0, regDbz + edgeFade * (oroDbzShift + sfDbzBoost + bbBoost)));
+          if (dbzVal >= 7.5) {
+            const radarMm = Math.pow(Math.pow(10, Math.min(dbzVal, 55) * 0.1) / 200, 1 / 1.6);
+            oroPrecip = Math.max(radarMm, liveGauge >= 0.25 ? liveGauge : 0);
+          } else {
+            oroPrecip = liveGauge >= 0.35 ? liveGauge : 0;
+          }
+        } else {
+          // Radar explicitly confirms CLEAR / DRY sky right now (only sub-beam heavy local gauge can override)
+          dbzVal = -1;
+          oroPrecip = liveGauge >= 0.45 ? liveGauge * Math.min(1.4, oroMult) : 0;
         }
+      } else {
+        // Outside all 12 regional radar disks: use tight live 10-min/wx gauges only (never smeared 1h rain!)
+        oroPrecip = liveGauge >= 0.18 ? liveGauge * oroMult : 0;
       }
     }
 
-    const pType = calcPrecipType(oroPrecip, tC, twC, null, capeVal, {
+    if (paramId === 'RADAR' && !Number.isNaN(dbzVal)) return dbzVal;
+
+    const precipForType = isForecast ? oroPrecip : (oroPrecip >= 0.10 ? oroPrecip : 0);
+    const pType = calcPrecipType(precipForType, tC, twC, null, capeVal, {
       rh, dbz: Number.isNaN(dbzVal) ? precipToDbz(oroPrecip) : dbzVal,
       hasThunder: lightBase >= 0.15 || capeVal >= 450,
       freezingLevelM: frzLvl, tAloft
@@ -1058,7 +1245,11 @@ window.METFS_ENGINE = (function () {
 
     if (paramId === 'RADAR') return dbzVal;
     if (paramId === 'PRECIPITATION') return oroPrecip;
-    if (paramId === 'RAIN_1H') return oroPrecip;
+    if (paramId === 'RAIN_1H') {
+      if (isForecast) return oroPrecip;
+      const r1 = S('RAIN_1H') || 0;
+      return r1 >= 0.05 ? r1 * oroMult : 0;
+    }
     if (paramId === 'RAIN_24H') return (S('RAIN_24H') || 0) * oroMult;
 
     // 12. 1 cm Lightning (orographic ridge convective trigger + radar intensity)

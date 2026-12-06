@@ -265,19 +265,41 @@ window.METFS_SCALES = (function () {
         return makeSpec({ parameter: paramId, minVal: 50, maxVal: 10000, unit: 'görüş m', ticks: [50, 190, 700, 2700, 10000], tickLabels: ['50', '200', '700', '2,7k', '10k'], logScale: true, gradientColors: st, lut: buildLut(st) });
       }
       case 'RADAR': {
-        const steps = [
-          rgba(4, 233, 231, 210), rgba(1, 159, 244, 220), rgba(3, 0, 244, 230), rgba(2, 253, 2, 235),
-          rgba(1, 197, 1, 240), rgba(0, 142, 0, 240), rgba(253, 248, 2, 245), rgba(229, 188, 0, 245),
-          rgba(253, 149, 0, 248), rgba(253, 0, 0, 250), rgba(212, 0, 0, 250), rgba(188, 0, 0, 252),
-          rgba(248, 0, 253, 252), rgba(152, 84, 198, 255)
+        // Smooth continuous HD radar palette (RainViewer/Windy style with soft alpha feathering at 5..14 dBZ)
+        const stops = [
+          [5,  rgba(96, 215, 255, 42)],
+          [10, rgba(56, 189, 248, 150)],
+          [15, rgba(37, 132, 245, 208)],
+          [19, rgba(29, 78, 216, 226)],
+          [23, rgba(34, 211, 102, 236)],
+          [29, rgba(22, 163, 74, 242)],
+          [35, rgba(163, 230, 53, 246)],
+          [40, rgba(250, 204, 21, 249)],
+          [45, rgba(249, 115, 22, 251)],
+          [50, rgba(239, 68, 68, 253)],
+          [55, rgba(185, 28, 28, 254)],
+          [60, rgba(217, 70, 239, 255)],
+          [68, rgba(168, 85, 247, 255)],
+          [75, rgba(245, 208, 254, 255)]
         ];
         const lut = new Uint8Array(256 * 4);
         for (let i = 0; i < 256; i++) {
-          const dbz = 5 + 70 * i / 255;
-          const c = steps[Math.max(0, Math.min(steps.length - 1, Math.floor((dbz - 5) / 5)))];
-          lut[i * 4] = c[0]; lut[i * 4 + 1] = c[1]; lut[i * 4 + 2] = c[2]; lut[i * 4 + 3] = c[3];
+          const dbz = 5 + (70 * i) / 255;
+          let s0 = stops[0], s1 = stops[stops.length - 1];
+          for (let k = 0; k < stops.length - 1; k++) {
+            if (dbz >= stops[k][0] && dbz <= stops[k + 1][0]) {
+              s0 = stops[k]; s1 = stops[k + 1]; break;
+            }
+          }
+          const f = Math.max(0, Math.min(1, (dbz - s0[0]) / Math.max(1e-4, s1[0] - s0[0])));
+          const c0 = s0[1], c1 = s1[1];
+          lut[i * 4]     = Math.round(c0[0] + (c1[0] - c0[0]) * f);
+          lut[i * 4 + 1] = Math.round(c0[1] + (c1[1] - c0[1]) * f);
+          lut[i * 4 + 2] = Math.round(c0[2] + (c1[2] - c0[2]) * f);
+          lut[i * 4 + 3] = Math.round(c0[3] + (c1[3] - c0[3]) * f);
         }
-        return makeSpec({ parameter: paramId, minVal: 5, maxVal: 75, unit: 'dBZ', ticks: [5, 20, 40, 55, 75], tickLabels: ['5', '20', '40', '55', '75'], gradientColors: steps, lut });
+        const legendColors = stops.map(s => rgba(s[1][0], s[1][1], s[1][2], Math.max(195, s[1][3])));
+        return makeSpec({ parameter: paramId, minVal: 5, maxVal: 75, unit: 'dBZ', ticks: [5, 20, 40, 55, 75], tickLabels: ['5', '20', '40', '55', '75'], gradientColors: legendColors, lut });
       }
       case 'SAT_IR': {
         const lo = -70, hi = 30;
