@@ -3,11 +3,16 @@ name: METFS NOW Canlı Gözlem Senkronizasyonu
 on:
   schedule:
     - cron: '*/5 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/metnow-sync.yml'
+      - 'scripts/metnow-sync.py'
   workflow_dispatch:
 
 concurrency:
   group: metnow-sync-group
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -15,6 +20,7 @@ permissions:
 jobs:
   sync-metnow:
     runs-on: ubuntu-latest
+    timeout-minutes: 4
     steps:
       - name: Depoyu Çek
         uses: actions/checkout@v4
@@ -27,9 +33,7 @@ jobs:
           python-version: '3.12'
 
       - name: MGM + METAR + Radar Verilerini Topla
-        run: |
-          python -c "import json,time,os,sys; p='data/now.json'; age=(time.time()-json.load(open(p)).get('updatedEpochSec',0)) if os.path.exists(p) else 9999; print(f'Mevcut veri yasi: {int(age)} sn'); sys.exit(0 if age>=210 else 10)" || exit 0
-          python scripts/metnow-sync.py
+        run: python scripts/metnow-sync.py
 
       - name: Güncellenen Verileri Yayınla
         run: |

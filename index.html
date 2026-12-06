@@ -68,20 +68,15 @@
     </div>
 
     <div id="now-pill-row" class="now-pill-row">
-      <div class="now-update-pill">
+      <div class="now-update-pill" style="padding:7px 14px;gap:8px;">
+        <span style="width:7px;height:7px;border-radius:50%;background:#10b981;box-shadow:0 0 6px #10b981;flex-shrink:0;"></span>
         <span id="now-updated-text">Son güncelleme --:--</span>
-        <button id="now-refresh-btn" class="icon-btn-36" aria-label="Şimdi yenile" title="Şimdi yenile">
-          <span class="material-symbols-rounded">refresh</span>
-        </button>
       </div>
     </div>
   </header>
 
-  <!-- 3. Right Action Buttons (Minimal: Refresh + Settings) -->
+  <!-- 3. Right Action Buttons (Minimal: Settings only — updates are 100% automatic every 5 min) -->
   <aside id="right-fabs" class="right-fabs hidden">
-    <button id="fab-refresh" class="small-fab" aria-label="Yenile" title="Verileri yenile">
-      <span class="material-symbols-rounded">refresh</span>
-    </button>
     <button id="fab-settings" class="small-fab primary-icon" aria-label="Ayarlar" title="Harita ve görünüm ayarları">
       <span class="material-symbols-rounded">settings</span>
     </button>

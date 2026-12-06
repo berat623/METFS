@@ -76,9 +76,7 @@
   const arrowRight = document.getElementById('chip-arrow-right');
   const nowPillRow = document.getElementById('now-pill-row');
   const nowUpdatedText = document.getElementById('now-updated-text');
-  const nowRefreshBtn = document.getElementById('now-refresh-btn');
 
-  const fabRefresh = document.getElementById('fab-refresh');
   const fabSettings = document.getElementById('fab-settings');
   const hoverReadout = document.getElementById('hover-readout');
   const settingsDialog = document.getElementById('settings-dialog');
@@ -287,8 +285,6 @@
     modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
     document.body.classList.toggle('is-forecast-mode', !state.isNow);
     nowPillRow.classList.toggle('hidden', !state.isNow);
-    // Avoid duplicate refresh buttons: NOW uses the top-right pill refresh; Forecast uses the side FAB
-    fabRefresh.classList.toggle('hidden', state.isNow);
     nowBottomCard.classList.add('hidden');
     forecastBottomCard.classList.toggle('hidden', state.isNow);
     if (state.isNow && state.nowData) {
@@ -380,7 +376,6 @@
   async function loadNow(showOverlay = false) {
     if (showOverlay) setLoading(true, 0.12);
     state.nowRefreshing = true;
-    nowRefreshBtn.classList.add('spinning');
     try {
       const [nowRes] = await Promise.all([
         Engine.loadNowData(p => { if (showOverlay) setLoading(true, p * 0.85); }),
@@ -400,7 +395,6 @@
       if (showOverlay) setLoading(false, 0, err.message || 'Anlık veriler yüklenemedi.');
     } finally {
       state.nowRefreshing = false;
-      nowRefreshBtn.classList.remove('spinning');
     }
   }
 
@@ -696,8 +690,6 @@
 
   // ---- Wire Controls ----
   modeBtn.onclick = toggleMode;
-  nowRefreshBtn.onclick = () => loadNow(false);
-  fabRefresh.onclick = () => state.isNow ? loadNow(false) : loadForecast(true);
   fabSettings.onclick = () => {
     optShowWind.checked = state.showWindArrows;
     optShowMapValues.checked = state.showMapValues;
