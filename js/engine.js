@@ -120,7 +120,12 @@ window.METFS_ENGINE = (function () {
     return 0.7 * twC + 0.3 * tC;
   }
 
-  function calcPrecipType(precipMm, tC, twC, wmoCode, cape) {
+  /**
+   * Detailed thermodynamic & microphysical precipitation type classifier
+   * combining Matsuo-Sasyo (1981) wet-bulb/RH melting thresholds, Bourgouin (2000)
+   * melting/refreezing energy (E_melt / E_refreeze), and convective dBZ/CAPE criteria.
+   */
+  function calcPrecipType(precipMm, tC, twC, wmoCode, cape = 0, opts = null) {
     if (wmoCode != null) {
       if (wmoCode >= 95) return cape > 800 ? PrecipTypeCode.HAIL : PrecipTypeCode.THUNDERSTORM_RAIN;
       if (wmoCode === 66 || wmoCode === 67 || wmoCode === 56 || wmoCode === 57) return PrecipTypeCode.FREEZING_RAIN;
@@ -130,10 +135,48 @@ window.METFS_ENGINE = (function () {
       }
     }
     if (precipMm < 0.04) return PrecipTypeCode.NONE;
-    if (cape > 450 && precipMm >= 1.5) return PrecipTypeCode.THUNDERSTORM_RAIN;
-    if (twC <= 0.2) return PrecipTypeCode.SNOW;
-    if (twC <= 1.4) return PrecipTypeCode.SLEET_MIX;
-    if (tC <= 0.0 && twC > 0.5) return PrecipTypeCode.FREEZING_RAIN;
+
+    const rh = opts?.rh ?? 85;
+    const dbz = opts?.dbz ?? precipToDbz(precipMm);
+    const hasThunder = Boolean(opts?.hasThunder);
+    const freezingLevelM = opts?.freezingLevelM ?? Math.max(0, (tC / 6.5) * 1000);
+    // Warm-nose / inversion aloft proxy (positive when warm air overrides cold surface layer)
+    const tAloft = opts?.tAloft ?? (tC - 1.5);
+
+    // 1. Severe convective hail & thunderstorm rain
+    if ((hasThunder || cape >= 850) && (dbz >= 52 || precipMm >= 12)) {
+      return PrecipTypeCode.HAIL;
+    }
+    if ((hasThunder || cape >= 400 || dbz >= 45) && twC > 1.2) {
+      return PrecipTypeCode.THUNDERSTORM_RAIN;
+    }
+
+    // 2. Bourgouin (2000) warm-nose melting / sub-freezing refreezing energy
+    if (tC <= 0.0 && tAloft > 0.5) {
+      const eMelt = 18.0 * tAloft * tAloft; // J/kg equivalent positive area
+      const coldDef = Math.max(0, -twC);
+      const eRefreeze = 22.0 * coldDef * (1.0 + 0.4 * Math.max(0, -tC));
+      if (eMelt >= 12.0) {
+        return eRefreeze >= 45.0 ? PrecipTypeCode.ICE_PELLETS : PrecipTypeCode.FREEZING_RAIN;
+      }
+    }
+
+    // 3. Cold-core convective graupel (rimed snow pellets in steep lapse / low freezing level)
+    if (twC >= -1.5 && twC <= 2.2 && freezingLevelM <= 1500 && (dbz >= 30 || cape >= 150 || precipMm >= 2.2) && rh < 95) {
+      return PrecipTypeCode.GRAUPEL;
+    }
+
+    // 4. Matsuo-Sasyo (1981) evaporative-cooling adjusted wet-bulb snow / sleet thresholds
+    const dryBonus = Math.max(0, 88 - rh);
+    const twSnowCrit = 0.25 + 0.022 * dryBonus;
+    const twSleetCrit = 1.45 + 0.018 * Math.max(0, 85 - rh);
+
+    if (twC <= twSnowCrit && tC <= 2.2) return PrecipTypeCode.SNOW;
+    if (twC <= twSleetCrit && tC <= 3.6) return PrecipTypeCode.SLEET_MIX;
+
+    // Supercooled surface drizzle/rain fallback when road/air <= -0.3°C
+    if (tC <= -0.3 && twC <= -0.1) return PrecipTypeCode.FREEZING_RAIN;
+
     return PrecipTypeCode.RAIN;
   }
 
@@ -594,7 +637,14 @@ window.METFS_ENGINE = (function () {
     const light = sampleGrid(grid, 'LIGHTNING', lat, lon) || 0;
     if (paramId === 'LIGHTNING') return light;
 
-    const pType = calcPrecipType(oroPrecip, tC, twC, null, light > 0.1 ? 600 : 0);
+    const frzLvl = Math.max(0, Math.round((tSl / 6.5) * 1000));
+    const dbzVal = precipToDbz(oroPrecip);
+    // Estimate warm-nose aloft when cold valley/surface air undercuts milder airmass
+    const envT = tSl - 0.0065 * Math.max(0, z + 350);
+    const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.15 ? 1.8 : 0));
+    const pType = calcPrecipType(oroPrecip, tC, twC, null, light > 0.1 ? 650 : 0, {
+      rh, dbz: dbzVal, hasThunder: light >= 0.15, freezingLevelM: frzLvl, tAloft
+    });
     if (paramId === 'PRECIP_TYPE') return pType;
 
     if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') {

@@ -41,30 +41,8 @@ window.METFS_RENDERER = (function () {
     return (v == null || Number.isNaN(v)) ? '—' : v.toFixed(1).replace('.', ',');
   }
 
-  // ---- Zero-Jank Progressive 1 cm Micro-Topographic Viewport Renderer ----
-  function resolveLockedScale(state, baseGrid, isNow, paramId) {
-    const scaleKey = (isNow ? 'now_' : 'fc_') + paramId;
-    let scale = state.lockedScales?.[scaleKey];
-    if (!scale) {
-      let gMin = Infinity, gMax = -Infinity;
-      const refArr = baseGrid[paramId] || baseGrid.TEMPERATURE;
-      if (refArr) {
-        for (let k = 0; k < refArr.length; k++) {
-          const v = refArr[k];
-          if (!Number.isNaN(v)) {
-            if (v < gMin) gMin = v;
-            if (v > gMax) gMax = v;
-          }
-        }
-      }
-      if (!Number.isFinite(gMin)) { gMin = -2; gMax = 22; }
-      scale = buildScale(paramId, gMin, gMax);
-      if (state.lockedScales) state.lockedScales[scaleKey] = scale;
-    }
-    return scale;
-  }
-
-  function createViewportJob(map, state, maxPixels) {
+  // ---- Windy-Style Progressive HiDPI 1 cm Viewport Renderer (Dynamic Auto-Legend) ----
+  function createViewportJob(map, state, maxPixels, dprBoost, forcedScale) {
     const Engine = window.METFS_ENGINE;
     const isNow = state.isNow;
     const paramId = state.selectedParameter;
@@ -82,15 +60,14 @@ window.METFS_RENDERER = (function () {
 
     const nwPx = map.latLngToContainerPoint([n, w]);
     const sePx = map.latLngToContainerPoint([s, e]);
-    const spanX = Math.max(16, Math.round(sePx.x - nwPx.x));
-    const spanY = Math.max(16, Math.round(sePx.y - nwPx.y));
+    const spanX = Math.max(16, Math.round((sePx.x - nwPx.x) * dprBoost));
+    const spanY = Math.max(16, Math.round((sePx.y - nwPx.y) * dprBoost));
 
     const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
     const cw = Math.max(48, Math.round(spanX * scaleDown));
     const ch = Math.max(48, Math.round(spanY * scaleDown));
 
     const demZ = Engine.chooseDemZoom(map.getZoom());
-    const scale = resolveLockedScale(state, baseGrid, isNow, paramId);
 
     const lons = new Float64Array(cw);
     const lats = new Float64Array(ch);
@@ -113,8 +90,11 @@ window.METFS_RENDERER = (function () {
       useMarmara: Boolean(fineGrid && map.getZoom() >= 8.5),
       mDom: fineGrid ? fineGrid.domain : null,
       domain: { LAT_MIN: s, LAT_MAX: n, LON_MIN: w, LON_MAX: e },
-      cw, ch, demZ, scale, lons, lats,
-      c, ctx, imgData,
+      cw, ch, demZ,
+      scale: forcedScale || null,
+      vals: forcedScale ? null : new Float32Array(cw * ch),
+      vMin: Infinity, vMax: -Infinity,
+      lons, lats, c, ctx, imgData,
       rowZ: new Float32Array(cw),
       rowSlopeY: new Float32Array(cw),
       nextRow: 0
@@ -124,8 +104,10 @@ window.METFS_RENDERER = (function () {
   function processJobRows(job, timeBudgetMs) {
     const Engine = window.METFS_ENGINE;
     const t0 = performance.now();
-    const { cw, ch, demZ, lons, lats, rowZ, rowSlopeY, useMarmara, mDom, fineGrid, baseGrid, paramId, isNow, scale } = job;
+    const { cw, ch, demZ, lons, lats, rowZ, rowSlopeY, useMarmara, mDom, fineGrid, baseGrid, paramId, isNow } = job;
     const data = job.imgData.data;
+    const scale = job.scale;
+    const vals = job.vals;
 
     while (job.nextRow < ch) {
       const j = job.nextRow++;
@@ -133,18 +115,38 @@ window.METFS_RENDERER = (function () {
       const rowOff = j * cw;
       const inMarmaraLat = useMarmara && lat >= mDom.LAT_MIN && lat <= mDom.LAT_MAX;
 
-      // Vectorized row DEM + slope lookup (zero trig per pixel!)
       Engine.sampleDemRow(demZ, lat, lons, rowZ, rowSlopeY);
 
-      for (let i = 0; i < cw; i++) {
-        const lon = lons[i];
-        const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
-        const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
-        scale.colorAt(val, data, (rowOff + i) * 4);
+      if (scale) {
+        for (let i = 0; i < cw; i++) {
+          const lon = lons[i];
+          const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
+          const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
+          scale.colorAt(val, data, (rowOff + i) * 4);
+        }
+      } else {
+        for (let i = 0; i < cw; i++) {
+          const lon = lons[i];
+          const g = (inMarmaraLat && lon >= mDom.LON_MIN && lon <= mDom.LON_MAX) ? fineGrid : baseGrid;
+          const val = Engine.eval1cmParam(g, paramId, lat, lon, rowZ[i], !isNow, rowSlopeY[i]);
+          vals[rowOff + i] = val;
+          if (!Number.isNaN(val)) {
+            if (val < job.vMin) job.vMin = val;
+            if (val > job.vMax) job.vMax = val;
+          }
+        }
       }
 
       if (timeBudgetMs > 0 && (j & 3) === 3 && (performance.now() - t0) >= timeBudgetMs) {
-        return false; // yield to browser for 60fps smoothness
+        return false;
+      }
+    }
+
+    if (!job.scale) {
+      if (!Number.isFinite(job.vMin)) { job.vMin = 0; job.vMax = 25; }
+      job.scale = buildScale(paramId, job.vMin, job.vMax);
+      for (let k = 0; k < vals.length; k++) {
+        job.scale.colorAt(vals[k], data, k * 4);
       }
     }
     job.ctx.putImageData(job.imgData, 0, 0);
@@ -152,22 +154,25 @@ window.METFS_RENDERER = (function () {
   }
 
   function renderViewport1cmProgressive(map, state, gen, onResult) {
-    // Pass 1: Fast crisp preview (~8 ms, zero lag)
-    const fastJob = createViewportJob(map, state, 95000);
+    // Pass 1: Fast preview (~8 ms) that also measures live viewport min..max for automatic dynamic legend!
+    const fastJob = createViewportJob(map, state, 100000, 1, null);
     if (!fastJob) return;
     processJobRows(fastJob, 0);
     if (gen !== state.renderGen) return;
+    const liveScale = fastJob.scale;
     onResult({
       canvas: fastJob.c,
       domain: fastJob.domain,
-      scale: fastJob.scale,
+      scale: liveScale,
       paramId: fastJob.paramId,
       demZ: fastJob.demZ
     });
 
-    // Pass 2: Full 1:1 native 1 cm HD frame, time-sliced (max 8 ms per animation frame -> zero freeze!)
-    const hdBudget = window.innerWidth <= 768 ? 420000 : 950000;
-    const hdJob = createViewportJob(map, state, hdBudget);
+    // Pass 2: Windy-style HiDPI crisp 1 cm render (sharper on desktop zoom, 8 ms time-sliced -> zero freeze)
+    const isDesktop = window.innerWidth > 768;
+    const dprBoost = isDesktop ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+    const hdBudget = isDesktop ? 1650000 : 480000;
+    const hdJob = createViewportJob(map, state, hdBudget, dprBoost, liveScale);
     if (!hdJob || (hdJob.cw <= fastJob.cw && hdJob.ch <= fastJob.ch)) return;
 
     function step() {
@@ -178,7 +183,7 @@ window.METFS_RENDERER = (function () {
         onResult({
           canvas: hdJob.c,
           domain: hdJob.domain,
-          scale: hdJob.scale,
+          scale: liveScale,
           paramId: hdJob.paramId,
           demZ: hdJob.demZ
         });
@@ -295,6 +300,7 @@ window.METFS_RENDERER = (function () {
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.imageSmoothingEnabled = !isCat;
+      if (!isCat) ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(state.viewportLayer.canvas, nw.x, nw.y, se.x - nw.x, se.y - nw.y);
       ctx.restore();
     }

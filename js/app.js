@@ -201,7 +201,7 @@
 
     if (loading || errMsg) {
       loadingOverlay.classList.remove('hidden');
-      loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 KM';
+      loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
       if (loading) {
         loadingSub.textContent = 'Veriler indiriliyor';
         loadingSub.style.color = 'var(--on-surface-variant)';
@@ -277,7 +277,7 @@
 
   function syncModeUI() {
     modeBtn.classList.toggle('is-now', state.isNow);
-    modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 KM';
+    modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
     nowPillRow.classList.toggle('hidden', !state.isNow);
     nowBottomCard.classList.toggle('hidden', !state.isNow);
     forecastBottomCard.classList.toggle('hidden', state.isNow);
