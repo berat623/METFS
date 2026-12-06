@@ -21,7 +21,7 @@
     showMapValues: localStorage.getItem('metfs_show_map_values') !== '0',
     showHoverValue: localStorage.getItem('metfs_show_hover_value') !== '0',
     isDarkAppTheme: document.documentElement.classList.contains('dark-theme'),
-    opacity: 0.62,
+    opacity: 0.76,
     tappedPoint: null,
 
     // NOW state
@@ -104,7 +104,7 @@
     center: [Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON],
     zoom: 10.2,
     minZoom: 5.5,
-    maxZoom: 22,
+    maxZoom: 20,
     zoomControl: false,
     attributionControl: false,
     maxBounds: [[34.5, 24.5], [44.0, 46.0]],
@@ -112,8 +112,8 @@
   });
 
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxNativeZoom: 19,
-    maxZoom: 22,
+    maxNativeZoom: 18,
+    maxZoom: 20,
     keepBuffer: 4
   }).addTo(map);
 
@@ -378,7 +378,14 @@
     state.nowRefreshing = true;
     try {
       const [nowRes] = await Promise.all([
-        Engine.loadNowData(p => { if (showOverlay) setLoading(true, p * 0.85); }),
+        Engine.loadNowData(
+          p => { if (showOverlay) setLoading(true, p * 0.85); },
+          () => {
+            if (state.isReady && state.isNow && ['RADAR', 'PRECIP_TYPE', 'PRECIPITATION', 'LIGHTNING'].includes(state.selectedParameter)) {
+              rebuildActiveBitmaps();
+            }
+          }
+        ),
         Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).catch(() => {})
       ]);
       if (showOverlay) setLoading(true, 1.0);

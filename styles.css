@@ -143,8 +143,11 @@ button, input {
   font-family: 'Poppins', sans-serif !important;
 }
 
-/* Hue-preserving Obsidian Dark Cartography ColorMatrix (exact match to MainScreen.kt) */
+/* Hue-preserving Obsidian Dark Cartography ColorMatrix (per-tile to avoid GPU texture drop at high zoom!) */
 .leaflet-tile-pane {
+  opacity: 0.78;
+}
+.leaflet-tile-pane .leaflet-tile {
   filter: url(#obsidian-dark-osm);
 }
 

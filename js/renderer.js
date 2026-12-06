@@ -305,6 +305,7 @@ window.METFS_RENDERER = (function () {
       const se = map.latLngToContainerPoint([d.LAT_MIN, d.LON_MAX]);
       ctx.save();
       ctx.globalAlpha = alpha;
+      ctx.filter = 'saturate(1.22) contrast(1.06)';
       ctx.imageSmoothingEnabled = !isCat;
       if (!isCat) ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(state.viewportLayer.canvas, nw.x, nw.y, se.x - nw.x, se.y - nw.y);
