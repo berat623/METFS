@@ -1040,9 +1040,9 @@ window.METFS_ENGINE = (function () {
     }
 
     const isWide = (domain.LON_MAX - domain.LON_MIN) > 5;
-    const radiusDeg = isWide ? 0.30 : 0.14;
+    const radiusDeg = isWide ? 0.22 : 0.14;
     const inv2R2 = 1 / (2 * radiusDeg * radiusDeg);
-    const liveRadiusDeg = isWide ? 0.13 : 0.08;
+    const liveRadiusDeg = isWide ? 0.11 : 0.08;
     const inv2LiveR2 = 1 / (2 * liveRadiusDeg * liveRadiusDeg);
     const liveCut2 = liveRadiusDeg * liveRadiusDeg * 6.25;
     const searchCells = isWide ? 2 : 1;
@@ -1591,9 +1591,10 @@ window.METFS_ENGINE = (function () {
 
     if (onProgress) onProgress(0.55);
     const updEpoch = payload.updatedEpochSec || Math.floor(Date.now() / 1000);
-    const trGrid = buildNowGrid(payload.obs, TURKEY, 220, 116, updEpoch);
-    if (onProgress) onProgress(0.78);
-    const marmaraGrid = buildNowGrid(payload.obs, KOCAELI, 116, 88, updEpoch);
+    // Single seamless high-res Turkey grid (eliminates rectangular seam at Kocaeli/Sakarya/Black Sea boundary!)
+    const trGrid = buildNowGrid(payload.obs, TURKEY, 300, 160, updEpoch);
+    if (onProgress) onProgress(0.85);
+    const marmaraGrid = trGrid;
     const radarSites = payload.radars || ['ist', 'brs', 'blk'];
     await Promise.all([demProm, loadRegionalRadars(radarSites, payload.updatedEpochSec || Date.now())]);
     if (onProgress) onProgress(1.0);

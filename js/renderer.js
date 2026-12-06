@@ -47,7 +47,7 @@ window.METFS_RENDERER = (function () {
     const isNow = state.isNow;
     const paramId = state.selectedParameter;
     const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
-    const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
+    const fineGrid = null;
     if (!baseGrid) return null;
 
     const mapBounds = map.getBounds();
@@ -359,7 +359,7 @@ window.METFS_RENDERER = (function () {
     const Engine = window.METFS_ENGINE;
     const isNow = state.isNow;
     const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
-    const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
+    const fineGrid = null;
     if (!baseGrid) return;
 
     const isMobile = window.innerWidth <= 768;
