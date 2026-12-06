@@ -124,7 +124,9 @@ def collect_mgm(meta):
 
                 # Kar sensörü kalite kontrolü (sıcak/alçak istasyonlardaki arızalı kar okumalarını ele)
                 if snow is not None and snow > 0:
-                    if t > 5.5 and m["elev"] < 1400:
+                    if t > 4.0 and m["elev"] < 800:
+                        snow = None
+                    elif t > 5.5 and m["elev"] < 1400:
                         snow = None
                     elif snow > 25 and t > 3.5 and m["elev"] < 1200:
                         snow = None

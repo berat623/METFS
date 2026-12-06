@@ -968,6 +968,7 @@ window.METFS_ENGINE = (function () {
       SNOW_DEPTH: new Float32Array(n),
       SNOW_ELEV: new Float32Array(n),
       SNOW_W: new Float32Array(n),
+      SNOW_DRY_ELEV: new Float32Array(n),
       SST: new Float32Array(n),
       MSLP: new Float32Array(n),
       PRESSURE: new Float32Array(n),
@@ -1058,7 +1059,7 @@ window.METFS_ENGINE = (function () {
         let wSum = 0, tSlSum = 0, tdSlSum = 0, uSum = 0, vSum = 0, wScaSum = 0, pSum = 0, elSum = 0;
         let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
         let liveW = 0, liveSum = 0;
-        let snW = 0, snSum = 0, snElevSum = 0;
+        let snW = 0, snSum = 0, snElevSum = 0, dryMaxEl = -500;
         let sstW = 0, sstSum = 0;
 
         for (let dy = -searchCells; dy <= searchCells; dy++) {
@@ -1084,11 +1085,13 @@ window.METFS_ENGINE = (function () {
                 liveW += lw;
                 liveSum += o.liveP * lw;
               }
-              if (o.sn > 0 && d2 <= 0.38 * 0.38) {
-                const sw = Math.exp(-d2 / (2 * 0.16 * 0.16));
+              if (o.sn > 0 && d2 <= 0.30 * 0.30) {
+                const sw = Math.exp(-d2 / (2 * 0.11 * 0.11));
                 snW += sw;
                 snSum += o.sn * sw;
                 snElevSum += o.el * sw;
+              } else if (o.sn === 0 && d2 <= 0.22 * 0.22 && o.el > dryMaxEl) {
+                dryMaxEl = o.el;
               }
               if (o.sst != null) { sstW += wgt; sstSum += o.sst * wgt; }
             }
@@ -1131,9 +1134,11 @@ window.METFS_ENGINE = (function () {
         grid.PRECIPITATION[idx] = liveVal;
         grid.RAIN_1H[idx] = p1Sum / wSum;
         grid.RAIN_24H[idx] = p24Sum / wSum;
-        grid.SNOW_DEPTH[idx] = snW > 0.02 ? (snSum / snW) : 0;
-        grid.SNOW_W[idx] = snW > 0.02 ? snW : 0;
-        grid.SNOW_ELEV[idx] = snW > 0.02 ? snElevSum : 0;
+        const snFade = snW > 0.005 ? (snW / (snW + 0.12)) : 0;
+        grid.SNOW_DEPTH[idx] = snW > 0.005 ? ((snSum / snW) * snFade) : 0;
+        grid.SNOW_W[idx] = snW > 0.005 ? snW : 0;
+        grid.SNOW_ELEV[idx] = snW > 0.005 ? snElevSum : 0;
+        grid.SNOW_DRY_ELEV[idx] = dryMaxEl;
         grid.FOG[idx] = visSum / wSum;
         grid.CLOUD_COVER[idx] = Math.min(100, Math.max(0, cldSum / wSum));
         grid.PRESSURE_TEND[idx] = 0;
@@ -1527,17 +1532,25 @@ window.METFS_ENGINE = (function () {
     }
     if (paramId === 'SNOW_1H' || paramId === 'SNOW_RATE') return snowRate;
 
-    // 16. 1 cm Snow Depth / Accumulation (smooth ratio snow-line QC + valley cutoff + aspect retention)
+    // 16. 1 cm Snow Depth / Accumulation (coordinate-anchored Gaussian + observed snow-free ceiling + aspect)
     let snowDepth = 0;
     const baseSn = S(isForecast ? 'SNOW_ACCUM' : 'SNOW_DEPTH') || 0;
-    const maxSnT = baseSn >= 5 ? 6.5 : 4.2;
-    if (!isSea && baseSn >= 0.5 && tC <= maxSnT) {
+    const maxSnT = baseSn >= 10 ? 5.0 : 3.2;
+    if (!isSea && baseSn >= 0.4 && tC <= maxSnT) {
       if (!isForecast) {
         const snWVal = S('SNOW_W') || 0;
-        const snElev = snWVal > 0.01 ? (S('SNOW_ELEV') / snWVal) : NaN;
-        if (!Number.isFinite(snElev) || z >= snElev - 200) {
-          const elevGain = Number.isFinite(snElev) ? Math.max(0.2, 1 + (z - snElev) / 650) : 1;
-          snowDepth = Math.max(0, baseSn * elevGain * (1 - aspectAdj * 0.25));
+        const snElev = snWVal > 0.005 ? (S('SNOW_ELEV') / snWVal) : NaN;
+        const dryElev = S('SNOW_DRY_ELEV');
+        if (Number.isFinite(snElev)) {
+          const rawLine = Number.isFinite(dryElev) && dryElev > -100
+            ? Math.max(dryElev + 70, snElev - 150)
+            : (snElev - 150);
+          const snowLine = Math.min(snElev - 35, rawLine);
+          const lineRamp = Math.max(0, Math.min(1, (z - (snowLine - 30)) / 90));
+          if (lineRamp > 0.01) {
+            const elevGain = Math.max(0.25, Math.min(2.2, 1 + (z - snElev) / 680));
+            snowDepth = Math.max(0, baseSn * lineRamp * elevGain * (1 - aspectAdj * 0.25));
+          }
         }
       } else {
         snowDepth = Math.max(0, baseSn * Math.max(0, 1 + (z - baseElev) / 480 - aspectAdj * 0.25));
