@@ -182,6 +182,35 @@ window.METFS_ENGINE = (function () {
     return PrecipTypeCode.RAIN;
   }
 
+  /**
+   * Phased Simulated Radar Reflectivity (dBZ):
+   * - Stratiform rain: Marshall-Palmer Z = 200 * R^1.6
+   * - Convective / TS rain: WSR-88D Z = 300 * R^1.4
+   * - Hail: enhanced dielectric backscatter Z = 650 * R^1.45
+   * - Dry snow: Sekhon-Srivastava with ice dielectric factor |Ki|^2/|Kw|^2 = 0.2236
+   * - Melting layer / Sleet (0 < Tw <= 1.5°C): Bright-band enhancement (+4.5..+5.5 dBZ)
+   */
+  function simulateRadarDbz(mmH, pType, twC, cape) {
+    if (mmH < 0.04) return -30;
+    let zLin;
+    if (pType === PrecipTypeCode.HAIL) {
+      zLin = 650 * Math.pow(mmH, 1.45);
+    } else if (pType === PrecipTypeCode.THUNDERSTORM_RAIN || cape >= 380) {
+      zLin = 300 * Math.pow(mmH, 1.4);
+    } else if (pType === PrecipTypeCode.SNOW) {
+      // Matrosov / Rasmussen ice-dielectric dry snow Z-R (lower reflectivity than rain for equal SWE)
+      zLin = 100 * Math.pow(mmH, 1.65);
+    } else if (pType === PrecipTypeCode.SLEET_MIX || pType === PrecipTypeCode.GRAUPEL) {
+      // Melting wet-snowflake bright-band boost (+4.8 dBZ)
+      zLin = 200 * Math.pow(mmH, 1.6) * 3.0;
+    } else {
+      zLin = 200 * Math.pow(mmH, 1.6);
+      // Mild bright-band boost if cold rain just below melting level
+      if (twC > 0.2 && twC <= 1.6) zLin *= 1.65;
+    }
+    return Math.max(5, Math.min(72, 10 * Math.log10(Math.max(1, zLin))));
+  }
+
   function precipToDbz(mmH) {
     if (mmH < 0.05) return -30;
     const z = 200 * Math.pow(mmH, 1.6);
@@ -941,14 +970,32 @@ window.METFS_ENGINE = (function () {
     const twC = calcWetBulb(tC, rh);
     if (paramId === 'WET_BULB') return twC;
 
-    // 8. 1 cm Cloud Cover (orographic upslope lifting builds cloud; lee foehn clears cloud)
-    const cldBase = S('CLOUD_COVER') || 0;
-    const cldOro = isSea ? 0 : (wOro * 16 + (z > 600 ? Math.min(14, (z - 600) * 0.008) : 0));
-    const cld = Math.min(100, Math.max(0, cldBase + cldOro));
+    // 8. 1 cm Cloud Cover (Sundqvist 1978 RH-cloud + 1 cm orographic lift/foehn + Random-Maximum Overlap)
+    const lclAgl = (20 + tC * 0.2) * (100 - rh);
+    let cld;
+    if (isForecast) {
+      const lccBase = (S('CLOUD_LOW') || 0) / 100;
+      const mcc = (S('CLOUD_MID') || 0) / 100;
+      const hcc = (S('CLOUD_HIGH') || 0) / 100;
+      // Sundqvist local boundary-layer condensation fraction from 1 cm RH
+      const rhFrac = rh / 100;
+      const rhCrit = 0.72;
+      const cSund = rhFrac > rhCrit ? (1 - Math.sqrt(Math.max(0, (1 - rhFrac) / (1 - rhCrit)))) : 0;
+      // Orographic upslope builds low cloud; lee-side foehn clears low cloud
+      const oroCldAdj = isSea ? 0 : (wOro > 0 ? wOro * 0.28 : wOro * 0.34);
+      const capCloud = (!isSea && z > 500 && lclAgl < 220) ? Math.min(0.35, (220 - lclAgl) / 450) : 0;
+      const lcc1cm = Math.max(0, Math.min(1, lccBase * 0.65 + cSund * 0.35 + oroCldAdj + capCloud));
+      // Random-maximum overlap combining 1 cm low cloud with mid/high layers
+      const totalFrac = 1 - (1 - lcc1cm) * (1 - mcc) * (1 - 0.85 * hcc);
+      cld = Math.min(100, Math.max(0, totalFrac * 100));
+    } else {
+      const cldBase = S('CLOUD_COVER') || 0;
+      const cldOro = isSea ? 0 : (wOro * 18 + (z > 550 && lclAgl < 240 ? Math.min(20, (240 - lclAgl) * 0.08) : 0));
+      cld = Math.min(100, Math.max(0, cldBase + cldOro));
+    }
     if (paramId === 'CLOUD_COVER') return cld;
 
     // 9. 1 cm Cloud Base AGL (Lawrence 2005 exact LCL equation)
-    const lclAgl = (20 + tC * 0.2) * (100 - rh);
     if (paramId === 'CLOUD_BASE') {
       if (cld < 15) return -1;
       return Math.max(20, Math.round(lclAgl));
@@ -960,24 +1007,54 @@ window.METFS_ENGINE = (function () {
     const roadT = isSea ? NaN : (tC - radCool + aspectAdj * 1.1);
     if (paramId === 'ROAD_TEMP') return roadT;
 
-    // 11. 1 cm Precipitation & Regional MAX Radar (Smith/Sinclair upslope enhancement + lee rain-shadow)
+    // 11. 1 cm Precipitation (Smith-Barstad 2004 moisture-flux orographic lift + seeder-feeder + lee rain-shadow)
     const precip = S('PRECIPITATION') || 0;
-    const oroMult = Math.max(0.55, Math.min(1.85, 1 + Math.max(0, (z - 250) / 1700) + wOro * 0.42));
-    let oroPrecip = precip > 0.04 ? precip * oroMult : precip;
+    const mslpLocal = S('MSLP') || 1015;
+    const pSurf = mslpLocal * Math.pow(Math.max(0.1, 1 - (0.0065 * z) / Math.max(220, tSl + 273.15)), 5.25588);
+    // Clausius-Clapeyron vapor pressure & specific humidity qv (g/kg)
+    const esTd = 6.1094 * Math.exp((17.625 * tdC) / (243.04 + tdC));
+    const qv = (622 * esTd) / Math.max(300, pSurf);
+    const moistFactor = Math.max(0.3, Math.min(1.6, qv / 6.5));
+    // Seeder-feeder bonus when terrain pierces the LCL cloud layer during precipitation
+    const seederFeeder = (!isSea && precip >= 0.05 && lclAgl < 260 && z > 200)
+      ? (1 + Math.min(0.32, ((260 - lclAgl) / 260) * 0.32)) : 1.0;
+    // Upslope enhancement modulated by moisture flux; lee-side exponential rain shadow
+    const slopeFactor = wOro >= 0
+      ? (1 + wOro * 0.52 * moistFactor)
+      : Math.exp(0.55 * wOro);
+    const elevFactor = 1 + Math.min(0.45, Math.max(0, (z - 250) / 2200));
+    const oroMult = Math.max(0.45, Math.min(2.15, elevFactor * slopeFactor * seederFeeder));
+    let oroPrecip = precip > 0.03 ? precip * oroMult : precip;
 
+    const capeVal = isForecast ? (S('CAPE') || 0) : ((S('LIGHTNING') || 0) > 0.1 ? 650 : 0);
+    const lightBase = S('LIGHTNING') || 0;
+    const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100);
+    const frzLvl = Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
+    const envT = tSl - 0.0065 * Math.max(0, z + 350);
+    const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.18 ? 1.8 : 0));
+
+    // Regional MAX Radar (NOW) vs Phased Simulated Radar (METFS 1 CM Forecast)
     let dbzVal = NaN;
     if (!isForecast) {
       const regDbz = sampleRegionalRadarDbz(lat, lon);
       if (!Number.isNaN(regDbz)) {
         dbzVal = regDbz;
         if (regDbz >= 5) {
-          // Marshall-Palmer R = (Z/200)^(1/1.6) modulated by 1 cm orographic lift
           const radarMm = Math.pow(Math.pow(10, regDbz / 10) / 200, 1 / 1.6) * Math.max(0.8, Math.min(1.35, 1 + wOro * 0.25));
           oroPrecip = Math.max(oroPrecip, radarMm);
         }
       }
     }
-    if (Number.isNaN(dbzVal)) dbzVal = precipToDbz(oroPrecip);
+
+    const pType = calcPrecipType(oroPrecip, tC, twC, null, capeVal, {
+      rh, dbz: Number.isNaN(dbzVal) ? precipToDbz(oroPrecip) : dbzVal,
+      hasThunder: lightBase >= 0.15 || capeVal >= 450,
+      freezingLevelM: frzLvl, tAloft
+    });
+
+    if (Number.isNaN(dbzVal)) {
+      dbzVal = simulateRadarDbz(oroPrecip, pType, twC, capeVal);
+    }
 
     if (paramId === 'RADAR') return dbzVal;
     if (paramId === 'PRECIPITATION') return oroPrecip;
@@ -985,7 +1062,6 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'RAIN_24H') return (S('RAIN_24H') || 0) * oroMult;
 
     // 12. 1 cm Lightning (orographic ridge convective trigger + radar intensity)
-    const lightBase = S('LIGHTNING') || 0;
     const light = lightBase > 0.005 ? lightBase * (1 + Math.max(0, wOro * 0.45)) : (dbzVal >= 45 ? Math.min(5, (dbzVal - 42) * 0.18) : 0);
     if (paramId === 'LIGHTNING') return light;
 
@@ -993,14 +1069,7 @@ window.METFS_ENGINE = (function () {
     if (paramId === 'ICING') return isSea ? 0 : calcIcingPct(roadT, tdC, rh, oroPrecip);
     if (paramId === 'FIRE_RISK') return isSea ? 0 : calcFireRisk(tC, rh, wKmh, oroPrecip, slopeMag);
 
-    // 14. 1 cm Microphysical Precipitation Type (Matsuo-Sasyo + Bourgouin)
-    const gammaEff = 6.5 - 1.1 * (rh / 100) * (rh / 100);
-    const frzLvl = Math.max(0, Math.round(z + (tC / gammaEff) * 1000));
-    const envT = tSl - 0.0065 * Math.max(0, z + 350);
-    const tAloft = Math.max(envT, tC - 1.2 + (aspectAdj < -0.18 ? 1.8 : 0));
-    const pType = calcPrecipType(oroPrecip, tC, twC, null, light > 0.1 ? 650 : 0, {
-      rh, dbz: dbzVal, hasThunder: light >= 0.15, freezingLevelM: frzLvl, tAloft
-    });
+    // 14. 1 cm Microphysical Precipitation Type
     if (paramId === 'PRECIP_TYPE') return pType;
 
     // 15. 1 cm Snowfall Rate (Kuchera/Roebber SLR)
@@ -1129,7 +1198,8 @@ window.METFS_ENGINE = (function () {
     }
     const vars = [
       'temperature_2m', 'relative_humidity_2m', 'dew_point_2m', 'apparent_temperature',
-      'precipitation', 'snowfall', 'snow_depth', 'weather_code', 'cloud_cover',
+      'precipitation', 'snowfall', 'snow_depth', 'weather_code',
+      'cloud_cover', 'cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high',
       'visibility', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'cape', 'pressure_msl'
     ].join(',');
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&hourly=${vars}&forecast_days=8&timezone=UTC&timeformat=unixtime`;
@@ -1175,12 +1245,16 @@ window.METFS_ENGINE = (function () {
       DEWPOINT: new Float32Array(n),
       HUMIDITY: new Float32Array(n),
       CLOUD_COVER: new Float32Array(n),
+      CLOUD_LOW: new Float32Array(n),
+      CLOUD_MID: new Float32Array(n),
+      CLOUD_HIGH: new Float32Array(n),
       WIND_SPEED: new Float32Array(n),
       WIND_U: new Float32Array(n),
       WIND_V: new Float32Array(n),
       WIND_GUST: new Float32Array(n),
       PRECIPITATION: new Float32Array(n),
       SNOW_ACCUM: new Float32Array(n),
+      CAPE: new Float32Array(n),
       LIGHTNING: new Float32Array(n),
       FOG: new Float32Array(n),
       MSLP: new Float32Array(n),
@@ -1245,12 +1319,16 @@ window.METFS_ENGINE = (function () {
         g.DEWPOINT[idx] = tdSl - 0.0020 * el;
         g.HUMIDITY[idx] = sampleCoarse('relative_humidity_2m', fy, fx);
         g.CLOUD_COVER[idx] = sampleCoarse('cloud_cover', fy, fx);
+        g.CLOUD_LOW[idx] = sampleCoarse('cloud_cover_low', fy, fx);
+        g.CLOUD_MID[idx] = sampleCoarse('cloud_cover_mid', fy, fx);
+        g.CLOUD_HIGH[idx] = sampleCoarse('cloud_cover_high', fy, fx);
         g.WIND_U[idx] = u;
         g.WIND_V[idx] = v;
         g.WIND_SPEED[idx] = Math.hypot(u, v);
         g.WIND_GUST[idx] = sampleCoarse('wind_gusts_10m', fy, fx);
         g.PRECIPITATION[idx] = precip;
         g.SNOW_ACCUM[idx] = sampleCoarse('snow_depth', fy, fx) * 100;
+        g.CAPE[idx] = cape;
         g.LIGHTNING[idx] = (cape > 350 && precip > 0.5) ? Math.min(8, (cape / 1200) * (precip / 4)) : 0;
         g.FOG[idx] = sampleCoarse('visibility', fy, fx) || 24000;
         const mslp = sampleCoarse('pressure_msl', fy, fx) || 1015;
