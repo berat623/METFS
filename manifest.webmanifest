@@ -1,0 +1,18 @@
+{
+  "name": "METFS 1 KM — METFS NOW",
+  "short_name": "METFS",
+  "description": "METFS NOW 30 m anlık meteoroloji analizi ve METFS 1 KM 7 günlük yüksek çözünürlüklü hava tahmini",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#111318",
+  "theme_color": "#0B57D0",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "assets/icon.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

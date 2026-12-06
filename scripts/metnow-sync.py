@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""
+METFS NOW — Türkiye geneli canlı gözlem toplayıcı (MGM 81 il + METAR).
+Yalnızca Python standart kütüphanesi kullanır; GitHub Actions'ta hızlı çalışır.
+Çıktı: data/now.json ve data/radar_comp.jpg
+"""
+import concurrent.futures
+import gzip
+import json
+import math
+import os
+import time
+import urllib.request
+import urllib.error
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = os.path.join(ROOT, "data")
+MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
+OUT_JSON = os.path.join(DATA_DIR, "now.json")
+OUT_RADAR = os.path.join(DATA_DIR, "radar_comp.jpg")
+
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+MGM_HEADERS = {
+    "User-Agent": UA,
+    "Origin": "https://www.mgm.gov.tr",
+    "Referer": "https://www.mgm.gov.tr/",
+    "Accept": "application/json, text/plain, */*",
+}
+
+
+def http_get(url, headers=None, timeout=12):
+    req = urllib.request.Request(url, headers=headers or {"User-Agent": UA})
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception:
+            if attempt == 1:
+                return None
+            time.sleep(0.5)
+    return None
+
+
+def valid_num(v, lo=-999.0, hi=99999.0):
+    if v is None:
+        return None
+    try:
+        f = float(v)
+        if not math.isfinite(f) or f <= -999.0 or f == -9999.0:
+            return None
+        if f < lo or f > hi:
+            return None
+        return round(f, 2)
+    except Exception:
+        return None
+
+
+def load_mgm_meta():
+    meta = {}
+    if not os.path.exists(MGM_META_GZ):
+        return meta
+    try:
+        with gzip.open(MGM_META_GZ, "rt", encoding="utf-8") as f:
+            arr = json.load(f)
+        for item in arr:
+            sid = item.get("istNo") or item.get("merkezId") or item.get("id")
+            lat = valid_num(item.get("enlem") or item.get("lat"), 34.0, 44.0)
+            lon = valid_num(item.get("boylam") or item.get("lon"), 24.0, 46.0)
+            if sid is not None and lat is not None and lon is not None:
+                meta[int(sid)] = {
+                    "name": (item.get("istAd") or item.get("ilce") or item.get("ad") or str(sid)).strip(),
+                    "il": (item.get("il") or "").strip(),
+                    "lat": round(lat, 4),
+                    "lon": round(lon, 4),
+                    "elev": int(round(valid_num(item.get("yukseklik") or item.get("rakim"), -50, 4500) or 0)),
+                }
+    except Exception as e:
+        print(f"MGM meta okuma uyarisi: {e}")
+    return meta
+
+
+def fetch_mgm_plate(plate):
+    url = f"https://servis.mgm.gov.tr/web/sondurumlar/ilTumSondurum?ilPlaka={plate}"
+    raw = http_get(url, headers=MGM_HEADERS, timeout=14)
+    if not raw:
+        return []
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+
+
+def collect_mgm(meta):
+    obs = []
+    seen = set()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+        futs = [ex.submit(fetch_mgm_plate, p) for p in range(1, 82)]
+        for fut in concurrent.futures.as_completed(futs):
+            rows = fut.result() or []
+            for r in rows:
+                sid = r.get("istNo")
+                if sid is None or sid in seen:
+                    continue
+                m = meta.get(int(sid))
+                if not m:
+                    continue
+                t = valid_num(r.get("sicaklik"), -50, 60)
+                if t is None:
+                    continue
+                seen.add(sid)
+                rh = valid_num(r.get("nem"), 1, 100)
+                w_kmh = valid_num(r.get("ruzgarHiz"), 0, 250)
+                w_dir = valid_num(r.get("ruzgarYon"), 0, 360)
+                mslp = valid_num(r.get("denizeIndirgenmisBasinc"), 920, 1070)
+                p1 = valid_num(r.get("yagis1Saat"), 0, 300)
+                p10 = valid_num(r.get("yagis10Dk"), 0, 100)
+                p24 = valid_num(r.get("yagis24Saat"), 0, 600)
+                snow = valid_num(r.get("karYukseklik"), 0, 800)
+                sst = valid_num(r.get("denizSicaklik"), 0, 40)
+                vis = valid_num(r.get("gorus"), 0, 50000)
+                hadise = r.get("hadiseKodu") or ""
+
+                rec = {
+                    "s": "MGM",
+                    "n": m["name"],
+                    "la": m["lat"],
+                    "lo": m["lon"],
+                    "el": m["elev"],
+                    "t": t,
+                }
+                if rh is not None:
+                    rec["rh"] = round(rh)
+                if w_kmh is not None:
+                    rec["w"] = round(w_kmh, 1)
+                if w_dir is not None:
+                    rec["wd"] = round(w_dir)
+                if mslp is not None:
+                    rec["p"] = round(mslp, 1)
+                if p1 is not None and p1 > 0:
+                    rec["p1"] = p1
+                if p10 is not None and p10 > 0:
+                    rec["p10"] = p10
+                if p24 is not None and p24 > 0:
+                    rec["p24"] = p24
+                if snow is not None and snow > 0:
+                    rec["sn"] = round(snow)
+                if sst is not None:
+                    rec["sst"] = sst
+                if vis is not None:
+                    rec["vis"] = round(vis)
+                if hadise and hadise != "-9999":
+                    rec["wx"] = str(hadise)
+                obs.append(rec)
+    return obs
+
+
+def collect_metar():
+    url = "https://aviationweather.gov/api/data/metar?bbox=35.5,25.5,42.5,45.0&format=json&hours=3"
+    raw = http_get(url, timeout=15)
+    if not raw:
+        return []
+    try:
+        arr = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+    latest = {}
+    for m in arr:
+        icao = m.get("icaoId")
+        if not icao:
+            continue
+        ts = m.get("obsTime") or 0
+        if icao in latest and (latest[icao].get("obsTime") or 0) >= ts:
+            continue
+        latest[icao] = m
+    obs = []
+    for icao, m in latest.items():
+        lat = valid_num(m.get("lat"), 34, 44)
+        lon = valid_num(m.get("lon"), 24, 46)
+        t = valid_num(m.get("temp"), -50, 60)
+        if lat is None or lon is None or t is None:
+            continue
+        td = valid_num(m.get("dewp"), -60, 45)
+        wspd_kt = valid_num(m.get("wspd"), 0, 150)
+        wgst_kt = valid_num(m.get("wgst"), 0, 180)
+        wdir = valid_num(m.get("wdir"), 0, 360)
+        altim = valid_num(m.get("altim"), 920, 1070)
+        elev = int(round(valid_num(m.get("elev"), -50, 4500) or 0))
+        vis_raw = m.get("visib")
+        vis_m = None
+        if isinstance(vis_raw, (int, float)):
+            vis_m = round(float(vis_raw) * 1609.34)
+        elif isinstance(vis_raw, str):
+            s = vis_raw.replace("+", "").strip()
+            try:
+                vis_m = round(float(s) * 1609.34)
+            except Exception:
+                pass
+        rec = {
+            "s": "METAR",
+            "n": f"{icao} ({m.get('name', '').split(',')[0].strip()})" if m.get("name") else icao,
+            "la": round(lat, 4),
+            "lo": round(lon, 4),
+            "el": elev,
+            "t": t,
+        }
+        if td is not None:
+            rec["td"] = td
+        if wspd_kt is not None:
+            rec["w"] = round(wspd_kt * 1.852, 1)
+        if wgst_kt is not None:
+            rec["wg"] = round(wgst_kt * 1.852, 1)
+        if wdir is not None:
+            rec["wd"] = round(wdir)
+        if altim is not None:
+            rec["p"] = round(altim, 1)
+        if vis_m is not None:
+            rec["vis"] = vis_m
+        if m.get("wxString"):
+            rec["wx"] = str(m["wxString"])
+        obs.append(rec)
+    return obs
+
+
+def fetch_radar():
+    url = "https://www.mgm.gov.tr/FTPDATA/uzal/radar/comp/compmax15.jpg"
+    raw = http_get(url, headers=MGM_HEADERS, timeout=15)
+    if raw and len(raw) > 5000 and raw[:2] == b"\xff\xd8":
+        with open(OUT_RADAR, "wb") as f:
+            f.write(raw)
+        return True
+    return False
+
+
+def main():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    meta = load_mgm_meta()
+    mgm_obs = collect_mgm(meta)
+    metar_obs = collect_metar()
+    radar_ok = fetch_radar()
+
+    all_obs = mgm_obs + metar_obs
+    now_sec = int(time.time())
+    payload = {
+        "updatedEpochSec": now_sec,
+        "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
+        "radarAvailable": radar_ok,
+        "obs": all_obs,
+    }
+    if all_obs:
+        with open(OUT_JSON, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, Radar={radar_ok}")
+    else:
+        print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,42 @@
+name: METFS NOW Canlı Gözlem Senkronizasyonu
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: metnow-sync-group
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync-metnow:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu Çek
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Python Kur
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: MGM + METAR + Radar Verilerini Topla
+        run: python scripts/metnow-sync.py
+
+      - name: Güncellenen Verileri Yayınla
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "METFS NOW Sync"
+          git add data/now.json data/radar_comp.jpg 2>/dev/null || true
+          if git diff --staged --quiet; then
+            echo "Verilerde değişiklik yok."
+            exit 0
+          fi
+          git commit -m "chore(metnow): canli gozlem ve radar guncellemesi"
+          git push origin main || (git pull --rebase origin main && git push origin main)

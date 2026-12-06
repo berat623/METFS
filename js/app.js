@@ -1,0 +1,626 @@
+/* ==========================================================================
+   METFS 1 KM & METFS NOW — Main Application Controller
+   1:1 behavior match to MainScreen.kt, MapChrome.kt, and Km1ViewModel.kt
+   ========================================================================== */
+
+(function () {
+  const { PARAMS, METFS_LAYERS, NOW_LAYERS } = window.METFS_SCALES;
+  const Engine = window.METFS_ENGINE;
+  const R = window.METFS_RENDERER;
+
+  const state = {
+    isNow: true, // AŞAMA 4: Uygulama doğrudan METFS NOW ile açılır
+    isReady: false,
+    isLoading: true,
+    progress: 0.1,
+    errorMessage: null,
+    selectedParameter: 'TEMPERATURE',
+    activeScale: null,
+    showWindArrows: true,
+    isDarkAppTheme: document.documentElement.classList.contains('dark-theme'),
+    opacity: 0.62,
+    tappedPoint: null,
+
+    // NOW state
+    nowData: null,
+    nowRefreshing: false,
+    viewportLayer: null,
+    renderGen: 0,
+
+    // METFS 1 KM Forecast state
+    forecastData: null,
+    forecastLoading: false,
+    selectedHour: 0,
+    activeGrid: null,
+    isPlaying: false,
+    playTimer: null,
+
+    // Table & Skew-T state
+    isLoadingTable: false,
+    detailTable: null,
+    stepHours: 1,
+    selectedDay: null,
+    orderedColumns: R.TABLE_COLUMNS.map(c => c.id),
+    visibleColumns: new Set(R.TABLE_COLUMNS.filter(c => c.defaultVisible).map(c => c.id)),
+    skewTProfile: null,
+    skewTHourIdx: 0,
+    skewTMeta: null
+  };
+
+  // ---- DOM Refs ----
+  const canvas = document.getElementById('weather-canvas');
+  const topChrome = document.getElementById('top-chrome');
+  const rightFabs = document.getElementById('right-fabs');
+  const legendCard = document.getElementById('legend-card');
+  const bottomStack = document.getElementById('bottom-stack');
+  const loadingOverlay = document.getElementById('loading-overlay');
+  const loadingTitle = document.getElementById('loading-title');
+  const loadingSub = document.getElementById('loading-sub');
+  const loadingFill = document.getElementById('loading-fill');
+  const loadingPct = document.getElementById('loading-pct');
+  const loadingRetry = document.getElementById('loading-retry');
+  const loadingTrack = document.getElementById('loading-track');
+
+  const modeBtn = document.getElementById('mode-toggle-btn');
+  const modeBtnText = document.getElementById('mode-btn-text');
+  const chipScroll = document.getElementById('chip-scroll');
+  const chipHost = document.getElementById('layer-chips-host');
+  const arrowLeft = document.getElementById('chip-arrow-left');
+  const arrowRight = document.getElementById('chip-arrow-right');
+  const nowPillRow = document.getElementById('now-pill-row');
+  const nowUpdatedText = document.getElementById('now-updated-text');
+  const nowRefreshBtn = document.getElementById('now-refresh-btn');
+
+  const fabWind = document.getElementById('fab-wind');
+  const fabTheme = document.getElementById('fab-theme');
+  const fabThemeIcon = document.getElementById('fab-theme-icon');
+  const fabRefresh = document.getElementById('fab-refresh');
+
+  const pointCard = document.getElementById('point-card');
+  const nowBottomCard = document.getElementById('now-bottom-card');
+  const forecastBottomCard = document.getElementById('forecast-bottom-card');
+  const nowOpacitySlider = document.getElementById('now-opacity-slider');
+  const nowOpacityVal = document.getElementById('now-opacity-val');
+  const fcOpacitySlider = document.getElementById('fc-opacity-slider');
+  const fcOpacityVal = document.getElementById('fc-opacity-val');
+  const fcHourSlider = document.getElementById('fc-hour-slider');
+  const fcTimeMain = document.getElementById('fc-time-main');
+  const fcTimeRel = document.getElementById('fc-time-rel');
+  const fcHourBadge = document.getElementById('fc-hour-badge');
+  const btnPlay = document.getElementById('btn-play');
+  const btnPlayIcon = document.getElementById('btn-play-icon');
+
+  // ---- Initialize Leaflet Map (MainScreen.kt settings) ----
+  const map = L.map('map-root', {
+    center: [Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON],
+    zoom: 10.2,
+    minZoom: 5.5,
+    maxZoom: 18,
+    zoomControl: false,
+    attributionControl: false,
+    maxBounds: [[34.5, 24.5], [44.0, 46.0]],
+    maxBoundsViscosity: 0.85
+  });
+
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    keepBuffer: 4
+  }).addTo(map);
+
+  const scheduleRedraw = () => requestAnimationFrame(() => R.drawMapOverlay(canvas, map, state));
+  let viewportDebounce = null;
+  function schedule30mViewportRefresh(delayMs = 90) {
+    if (!state.isReady) return;
+    if (viewportDebounce) clearTimeout(viewportDebounce);
+    viewportDebounce = setTimeout(() => {
+      rebuildActiveBitmaps();
+    }, delayMs);
+  }
+
+  map.on('move zoom', scheduleRedraw);
+  map.on('moveend zoomend', () => schedule30mViewportRefresh(80));
+  window.addEventListener('resize', () => {
+    scheduleRedraw();
+    updateChipArrows();
+    schedule30mViewportRefresh(140);
+  });
+
+  map.on('click', async e => {
+    if (!state.isReady) return;
+    const { lat, lng } = e.latlng;
+    state.tappedPoint = await Engine.buildPointReadout(lat, lng, state);
+    renderPointCardUI();
+    scheduleRedraw();
+  });
+
+  // ---- UI Sync Helpers ----
+  function setLoading(loading, progress, errMsg) {
+    state.isLoading = loading;
+    state.progress = progress ?? state.progress;
+    state.errorMessage = errMsg || null;
+
+    if (loading || errMsg) {
+      loadingOverlay.classList.remove('hidden');
+      loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 KM';
+      if (loading) {
+        loadingSub.textContent = 'Veriler indiriliyor';
+        loadingSub.style.color = 'var(--on-surface-variant)';
+        loadingTrack.classList.remove('hidden');
+        loadingPct.classList.remove('hidden');
+        loadingRetry.classList.add('hidden');
+        const pct = Math.round(Math.max(0, Math.min(1, state.progress)) * 100);
+        loadingFill.style.width = `${pct}%`;
+        loadingPct.textContent = `%${pct}`;
+      } else {
+        loadingSub.textContent = errMsg;
+        loadingSub.style.color = 'var(--error)';
+        loadingTrack.classList.add('hidden');
+        loadingPct.classList.add('hidden');
+        loadingRetry.classList.remove('hidden');
+      }
+    } else {
+      loadingOverlay.classList.add('hidden');
+    }
+  }
+
+  function showChrome() {
+    state.isReady = true;
+    topChrome.classList.remove('hidden');
+    rightFabs.classList.remove('hidden');
+    bottomStack.classList.remove('hidden');
+    syncThemeIcons();
+    renderLayerChips();
+    syncModeUI();
+  }
+
+  function syncThemeIcons() {
+    const icon = state.isDarkAppTheme ? 'light_mode' : 'dark_mode';
+    fabThemeIcon.textContent = icon;
+    const tblIcon = document.getElementById('tbl-theme-icon');
+    if (tblIcon) tblIcon.textContent = icon;
+  }
+
+  function toggleTheme() {
+    state.isDarkAppTheme = !state.isDarkAppTheme;
+    document.documentElement.classList.toggle('dark-theme', state.isDarkAppTheme);
+    localStorage.setItem('metfs_dark_theme', state.isDarkAppTheme ? '1' : '0');
+    syncThemeIcons();
+    if (state.detailTable && !document.getElementById('table-screen').classList.contains('hidden')) {
+      renderTableUI();
+    }
+    if (state.skewTProfile && !document.getElementById('skewt-screen').classList.contains('hidden')) {
+      renderSkewTUI();
+    }
+  }
+
+  function renderLayerChips() {
+    const list = state.isNow ? NOW_LAYERS : METFS_LAYERS;
+    if (!list.includes(state.selectedParameter)) state.selectedParameter = 'TEMPERATURE';
+    chipHost.innerHTML = list.map(id => {
+      const p = PARAMS[id];
+      return `<button class="layer-chip ${id === state.selectedParameter ? 'selected' : ''}" data-param="${id}">${p.label}</button>`;
+    }).join('');
+    chipHost.querySelectorAll('.layer-chip').forEach(btn => {
+      btn.onclick = () => selectParameter(btn.dataset.param);
+    });
+    updateChipArrows();
+  }
+
+  function updateChipArrows() {
+    const maxScroll = chipScroll.scrollWidth - chipScroll.clientWidth;
+    arrowLeft.classList.toggle('visible', chipScroll.scrollLeft > 4);
+    arrowRight.classList.toggle('visible', maxScroll - chipScroll.scrollLeft > 4);
+  }
+  chipScroll.addEventListener('scroll', updateChipArrows, { passive: true });
+  arrowLeft.onclick = () => { chipScroll.scrollLeft -= Math.max(220, chipScroll.clientWidth * 0.65); };
+  arrowRight.onclick = () => { chipScroll.scrollLeft += Math.max(220, chipScroll.clientWidth * 0.65); };
+
+  function syncModeUI() {
+    modeBtn.classList.toggle('is-now', state.isNow);
+    modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 KM';
+    nowPillRow.classList.toggle('hidden', !state.isNow);
+    nowBottomCard.classList.toggle('hidden', !state.isNow);
+    forecastBottomCard.classList.toggle('hidden', state.isNow);
+    if (state.isNow && state.nowData) {
+      nowUpdatedText.textContent = `Son güncelleme ${R.formatNowClock(state.nowData.updatedEpochSec)}`;
+    }
+    if (!state.isNow && state.forecastData) {
+      updateForecastTimeLabels();
+    }
+  }
+
+  function rebuildActiveBitmaps() {
+    if (!state.isReady) return;
+    if (!state.isNow && state.forecastData) {
+      state.activeGrid = Engine.buildForecastHourGrid(state.forecastData, state.selectedHour);
+    }
+    const gen = ++state.renderGen;
+
+    // 1. Instant HD render with currently cached DEM tiles (z7/z10/z12)
+    const layer = R.renderViewport30m(map, state);
+    if (layer) {
+      state.viewportLayer = layer;
+      state.activeScale = layer.scale;
+      R.renderLegend(legendCard, state.activeScale);
+      scheduleRedraw();
+    }
+
+    // 2. Download missing ~30 m (z12) / ~120 m (z10) AWS Terrarium tiles for this viewport & re-render crisp 30 m!
+    Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).then(res => {
+      if (res && res.loaded > 0 && gen === state.renderGen && state.isReady) {
+        const refined = R.renderViewport30m(map, state);
+        if (refined) {
+          state.viewportLayer = refined;
+          state.activeScale = refined.scale;
+          R.renderLegend(legendCard, state.activeScale);
+          scheduleRedraw();
+        }
+      }
+    }).catch(() => {});
+  }
+
+  function selectParameter(paramId) {
+    state.selectedParameter = paramId;
+    chipHost.querySelectorAll('.layer-chip').forEach(b => b.classList.toggle('selected', b.dataset.param === paramId));
+    rebuildActiveBitmaps();
+    if (state.tappedPoint) renderPointCardUI();
+  }
+
+  function renderPointCardUI() {
+    R.renderPointCard(pointCard, state.tappedPoint, state, {
+      onDismiss: () => {
+        state.tappedPoint = null;
+        pointCard.classList.add('hidden');
+        scheduleRedraw();
+      },
+      onOpenDetail: openLocationDetail
+    });
+  }
+
+  function updateForecastTimeLabels() {
+    const fc = state.forecastData;
+    if (!fc) return;
+    const epoch = fc.times[state.selectedHour] || fc.initEpochSec;
+    fcTimeMain.textContent = R.formatTurkishTime(epoch);
+    const rel = state.selectedHour - fc.nowRefHour;
+    if (rel === 0) fcTimeRel.textContent = 'Güncel saat';
+    else if (rel > 0) {
+      const days = Math.floor(rel / 24), remH = rel % 24;
+      fcTimeRel.textContent = days > 0 ? `+${days}g ${remH}s sonrası` : `+${rel} saat sonrası`;
+    } else {
+      fcTimeRel.textContent = `${-rel} saat öncesi`;
+    }
+    fcHourBadge.textContent = `+${state.selectedHour}s / ${Math.round((fc.maxHour + 1) / 24)}g`;
+    fcHourSlider.max = fc.maxHour;
+    fcHourSlider.value = state.selectedHour;
+  }
+
+  function setOpacity(val01) {
+    state.opacity = Math.max(0, Math.min(1, val01));
+    const pct = Math.round(state.opacity * 100);
+    nowOpacitySlider.value = pct;
+    fcOpacitySlider.value = pct;
+    nowOpacityVal.textContent = `%${pct}`;
+    fcOpacityVal.textContent = `%${pct}`;
+    scheduleRedraw();
+  }
+
+  // ---- Data Loaders ----
+  async function loadNow(showOverlay = false) {
+    if (showOverlay) setLoading(true, 0.12);
+    state.nowRefreshing = true;
+    nowRefreshBtn.classList.add('spinning');
+    try {
+      state.nowData = await Engine.loadNowData(p => { if (showOverlay) setLoading(true, p); });
+      if (!state.isReady) showChrome();
+      setLoading(false);
+      syncModeUI();
+      if (state.isNow) rebuildActiveBitmaps();
+      if (state.tappedPoint && state.isNow) {
+        state.tappedPoint = await Engine.buildPointReadout(state.tappedPoint.lat, state.tappedPoint.lon, state);
+        renderPointCardUI();
+      }
+    } catch (err) {
+      if (showOverlay) setLoading(false, 0, err.message || 'Anlık veriler yüklenemedi.');
+    } finally {
+      state.nowRefreshing = false;
+      nowRefreshBtn.classList.remove('spinning');
+    }
+  }
+
+  async function loadForecast(showOverlay = false) {
+    if (state.forecastLoading) return;
+    state.forecastLoading = true;
+    if (showOverlay) setLoading(true, 0.15);
+    try {
+      state.forecastData = await Engine.loadForecastData(p => { if (showOverlay) setLoading(true, p); });
+      state.selectedHour = Math.round(state.forecastData.nowRefHour / 3) * 3;
+      if (!state.isReady) showChrome();
+      setLoading(false);
+      syncModeUI();
+      if (!state.isNow) {
+        rebuildActiveBitmaps();
+        updateForecastTimeLabels();
+      }
+    } catch (err) {
+      if (showOverlay) setLoading(false, 0, err.message || 'Tahmin verileri yüklenemedi.');
+    } finally {
+      state.forecastLoading = false;
+    }
+  }
+
+  async function toggleMode() {
+    stopPlay();
+    state.isNow = !state.isNow;
+    renderLayerChips();
+    syncModeUI();
+
+    if (!state.isNow) {
+      // Focus Kocaeli/Marmara domain for METFS 1 KM
+      map.flyTo([Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON], 9.2, { duration: 0.6 });
+      if (!state.forecastData) {
+        await loadForecast(true);
+      } else {
+        rebuildActiveBitmaps();
+        updateForecastTimeLabels();
+      }
+    } else {
+      if (!state.nowData) {
+        await loadNow(true);
+      } else {
+        rebuildActiveBitmaps();
+      }
+    }
+
+    if (state.tappedPoint) {
+      state.tappedPoint = await Engine.buildPointReadout(state.tappedPoint.lat, state.tappedPoint.lon, state);
+      renderPointCardUI();
+    }
+  }
+
+  function stopPlay() {
+    state.isPlaying = false;
+    btnPlayIcon.textContent = 'play_arrow';
+    if (state.playTimer) { clearInterval(state.playTimer); state.playTimer = null; }
+  }
+
+  function togglePlay() {
+    if (state.isPlaying) { stopPlay(); return; }
+    if (!state.forecastData) return;
+    state.isPlaying = true;
+    btnPlayIcon.textContent = 'pause';
+    state.playTimer = setInterval(() => {
+      let next = state.selectedHour + 3;
+      if (next > state.forecastData.maxHour) next = 0;
+      state.selectedHour = next;
+      updateForecastTimeLabels();
+      rebuildActiveBitmaps();
+    }, 650);
+  }
+
+  // ---- Location Detail Table & Column Config ----
+  async function openLocationDetail() {
+    if (!state.tappedPoint || state.isLoadingTable) return;
+    state.isLoadingTable = true;
+    renderPointCardUI();
+    try {
+      state.detailTable = await Engine.fetchLocationForecastTable(
+        state.tappedPoint.lat,
+        state.tappedPoint.lon,
+        state.tappedPoint.placeName
+      );
+      state.selectedDay = null;
+      document.getElementById('table-screen').classList.remove('hidden');
+      renderTableUI();
+    } catch (e) {
+      alert('Konum detayı yüklenemedi: ' + (e.message || e));
+    } finally {
+      state.isLoadingTable = false;
+      renderPointCardUI();
+    }
+  }
+
+  function renderTableUI() {
+    if (!state.detailTable) return;
+    R.renderForecastTable(state.detailTable, {
+      isDarkTheme: state.isDarkAppTheme,
+      stepHours: state.stepHours,
+      selectedDay: state.selectedDay,
+      orderedColumns: state.orderedColumns,
+      visibleColumns: state.visibleColumns
+    }, {
+      onSelectDay: d => { state.selectedDay = d; renderTableUI(); },
+      onAction: act => {
+        if (act === 'step1') { state.stepHours = 1; renderTableUI(); }
+        else if (act === 'step3') { state.stepHours = 3; renderTableUI(); }
+        else if (act === 'cols') openColumnDialog();
+        else if (act === 'skewt') openSkewTScreen();
+        else if (act === 'print') window.print();
+      }
+    });
+  }
+
+  function openColumnDialog() {
+    const dlg = document.getElementById('col-dialog');
+    const body = document.getElementById('col-dialog-body');
+    dlg.classList.remove('hidden');
+    function drawList() {
+      body.innerHTML = state.orderedColumns.map((id, idx) => {
+        const def = R.TABLE_COLUMNS.find(c => c.id === id);
+        const checked = state.visibleColumns.has(id);
+        return `
+          <div class="col-cfg-row">
+            <label class="col-cfg-left">
+              <input type="checkbox" data-col="${id}" ${checked ? 'checked' : ''}>
+              <span>${def.title}${def.unit ? ' (' + def.unit + ')' : ''}</span>
+            </label>
+            <div class="col-cfg-arrows">
+              <button class="tbl-icon-btn" style="width:28px;height:28px;" data-up="${idx}" ${idx === 0 ? 'disabled' : ''}>
+                <span class="material-symbols-rounded" style="font-size:18px;">keyboard_arrow_up</span>
+              </button>
+              <button class="tbl-icon-btn" style="width:28px;height:28px;" data-dn="${idx}" ${idx === state.orderedColumns.length - 1 ? 'disabled' : ''}>
+                <span class="material-symbols-rounded" style="font-size:18px;">keyboard_arrow_down</span>
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      body.querySelectorAll('input[data-col]').forEach(cb => {
+        cb.onchange = () => {
+          if (cb.checked) state.visibleColumns.add(cb.dataset.col);
+          else if (state.visibleColumns.size > 1) state.visibleColumns.delete(cb.dataset.col);
+          else cb.checked = true;
+          renderTableUI();
+        };
+      });
+      body.querySelectorAll('[data-up]').forEach(b => {
+        b.onclick = () => {
+          const i = +b.dataset.up;
+          if (i > 0) {
+            [state.orderedColumns[i - 1], state.orderedColumns[i]] = [state.orderedColumns[i], state.orderedColumns[i - 1]];
+            drawList(); renderTableUI();
+          }
+        };
+      });
+      body.querySelectorAll('[data-dn]').forEach(b => {
+        b.onclick = () => {
+          const i = +b.dataset.dn;
+          if (i < state.orderedColumns.length - 1) {
+            [state.orderedColumns[i + 1], state.orderedColumns[i]] = [state.orderedColumns[i], state.orderedColumns[i + 1]];
+            drawList(); renderTableUI();
+          }
+        };
+      });
+    }
+    drawList();
+  }
+
+  // ---- Skew-T Screen ----
+  async function openSkewTScreen() {
+    if (!state.detailTable) return;
+    const scr = document.getElementById('skewt-screen');
+    scr.classList.remove('hidden');
+    document.getElementById('skewt-title').textContent = `SKEW-T · ${state.detailTable.locationName}`;
+    document.getElementById('skewt-subtitle').textContent = `METFS sonda · ${state.detailTable.elevationM} m · ${state.detailTable.lat.toFixed(3)}, ${state.detailTable.lon.toFixed(3)}`;
+    document.getElementById('skewt-indices').innerHTML = `<div class="skewt-idx-card"><div class="skewt-idx-lbl">Durum</div><div class="skewt-idx-val">Yükleniyor...</div></div>`;
+    try {
+      state.skewTProfile = await Engine.fetchSkewTProfile(state.detailTable.lat, state.detailTable.lon);
+      state.skewTHourIdx = Math.min(state.selectedHour, state.skewTProfile.hourly.time.length - 1);
+      renderSkewTUI();
+    } catch (e) {
+      document.getElementById('skewt-indices').innerHTML = `<div class="skewt-idx-card"><div class="skewt-idx-lbl">Hata</div><div class="skewt-idx-val">${e.message}</div></div>`;
+    }
+  }
+
+  function renderSkewTUI(hoverP = null) {
+    if (!state.skewTProfile) return;
+    const h = state.skewTProfile.hourly;
+    const idx = state.skewTHourIdx;
+    const epoch = h.time[idx];
+    document.getElementById('skewt-hour-main').textContent = R.formatTurkishTime(epoch);
+    document.getElementById('skewt-hour-sub').textContent = `+${idx} saat`;
+
+    const cape = h.cape?.[idx] ?? 0;
+    const frz = h.freezing_level_height?.[idx] ?? 0;
+    const t850 = h.temperature_850hPa?.[idx];
+    const t500 = h.temperature_500hPa?.[idx];
+
+    document.getElementById('skewt-indices').innerHTML = `
+      <div class="skewt-idx-card"><div class="skewt-idx-lbl">CAPE</div><div class="skewt-idx-val">${Math.round(cape)} J/kg</div></div>
+      <div class="skewt-idx-card"><div class="skewt-idx-lbl">0°C Seviyesi</div><div class="skewt-idx-val">${Math.round(frz)} m</div></div>
+      <div class="skewt-idx-card"><div class="skewt-idx-lbl">850 hPa T</div><div class="skewt-idx-val">${t850 != null ? t850.toFixed(1) + '°C' : '—'}</div></div>
+      <div class="skewt-idx-card"><div class="skewt-idx-lbl">500 hPa T</div><div class="skewt-idx-val">${t500 != null ? t500.toFixed(1) + '°C' : '—'}</div></div>
+    `;
+
+    const cv = document.getElementById('skewt-canvas');
+    state.skewTMeta = R.drawSkewT(cv, state.skewTProfile, idx, state.isDarkAppTheme, hoverP);
+  }
+
+  const skewtCanvas = document.getElementById('skewt-canvas');
+  function handleSkewTHover(clientY) {
+    if (!state.skewTMeta || !state.skewTMeta.levels.length) return;
+    const rect = skewtCanvas.getBoundingClientRect();
+    const y = clientY - rect.top;
+    const { padT, plotH, lnBot, lnTop, levels } = state.skewTMeta;
+    const frac = Math.max(0, Math.min(1, (y - padT) / plotH));
+    const p = Math.exp(lnTop + frac * (lnBot - lnTop));
+    let nearest = levels[0], best = Infinity;
+    for (const lv of levels) {
+      const d = Math.abs(lv.p - p);
+      if (d < best) { best = d; nearest = lv; }
+    }
+    document.getElementById('skewt-hover-bar').textContent =
+      `${nearest.p} hPa (~${Math.round(nearest.gh)} m) • Sıcaklık: ${nearest.t.toFixed(1)}°C • Çiğ Nok.: ${nearest.td.toFixed(1)}°C • Nem: %${Math.round(nearest.rh)} • Rüzgar: ${Math.round(nearest.ws)} km/h ${R.compassTr(nearest.wd)}`;
+    renderSkewTUI(nearest.p);
+  }
+  skewtCanvas.addEventListener('mousemove', e => handleSkewTHover(e.clientY));
+  skewtCanvas.addEventListener('touchmove', e => { if (e.touches[0]) handleSkewTHover(e.touches[0].clientY); }, { passive: true });
+
+  // ---- Wire Controls ----
+  modeBtn.onclick = toggleMode;
+  nowRefreshBtn.onclick = () => loadNow(false);
+  fabWind.onclick = () => {
+    state.showWindArrows = !state.showWindArrows;
+    fabWind.classList.toggle('active', state.showWindArrows);
+    scheduleRedraw();
+  };
+  fabTheme.onclick = toggleTheme;
+  fabRefresh.onclick = () => state.isNow ? loadNow(false) : loadForecast(true);
+  loadingRetry.onclick = () => state.isNow ? loadNow(true) : loadForecast(true);
+
+  nowOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
+  fcOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
+  fcHourSlider.oninput = e => {
+    stopPlay();
+    state.selectedHour = +e.target.value;
+    updateForecastTimeLabels();
+    rebuildActiveBitmaps();
+  };
+  btnPlay.onclick = togglePlay;
+
+  document.getElementById('tbl-back-btn').onclick = () => document.getElementById('table-screen').classList.add('hidden');
+  document.getElementById('tbl-theme-btn').onclick = toggleTheme;
+  document.getElementById('col-dialog-close').onclick = () => document.getElementById('col-dialog').classList.add('hidden');
+  document.getElementById('col-done-btn').onclick = () => document.getElementById('col-dialog').classList.add('hidden');
+  document.getElementById('col-reset-btn').onclick = () => {
+    state.orderedColumns = R.TABLE_COLUMNS.map(c => c.id);
+    state.visibleColumns = new Set(R.TABLE_COLUMNS.filter(c => c.defaultVisible).map(c => c.id));
+    openColumnDialog();
+    renderTableUI();
+  };
+
+  document.getElementById('skewt-back-btn').onclick = () => document.getElementById('skewt-screen').classList.add('hidden');
+  document.getElementById('skewt-prev-btn').onclick = () => {
+    if (state.skewTHourIdx > 0) { state.skewTHourIdx = Math.max(0, state.skewTHourIdx - 3); renderSkewTUI(); }
+  };
+  document.getElementById('skewt-next-btn').onclick = () => {
+    if (state.skewTProfile && state.skewTHourIdx < state.skewTProfile.hourly.time.length - 1) {
+      state.skewTHourIdx = Math.min(state.skewTProfile.hourly.time.length - 1, state.skewTHourIdx + 3);
+      renderSkewTUI();
+    }
+  };
+  document.getElementById('skewt-info-btn').onclick = () => document.getElementById('skewt-info-dialog').classList.remove('hidden');
+  document.getElementById('skewt-info-close').onclick = () => document.getElementById('skewt-info-dialog').classList.add('hidden');
+  document.getElementById('skewt-info-ok').onclick = () => document.getElementById('skewt-info-dialog').classList.add('hidden');
+  document.getElementById('skewt-export-btn').onclick = () => {
+    const a = document.createElement('a');
+    a.download = `METFS-SkewT-${state.detailTable?.locationName || 'konum'}.png`;
+    a.href = skewtCanvas.toDataURL('image/png');
+    a.click();
+  };
+
+  // Auto-refresh METFS NOW every 5 minutes when tab is visible
+  setInterval(() => {
+    if (!document.hidden && state.isNow) loadNow(false);
+  }, 5 * 60 * 1000);
+
+  // Register Service Worker
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  // ---- Boot Sequence (AŞAMA 4: Start in METFS NOW, preload METFS 1 KM in background) ----
+  loadNow(true).then(() => {
+    setTimeout(() => loadForecast(false), 1200);
+  });
+})();
