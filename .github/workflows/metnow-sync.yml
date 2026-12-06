@@ -1,5 +1,10 @@
 name: METFS NOW Canlı Gözlem Senkronizasyonu
 
+# GitHub'ın `*/5` cron zamanlayıcısı güvenilir değil (çalışmalar saatlerce atlanabiliyor).
+# Bu yüzden iş kendi içinde her 5 dakikada bir (saat :00, :05, :10 ...) veriyi günceller,
+# ~5 saat 45 dk sonra kendini workflow_dispatch ile yeniden başlatır ve zincir 7/24 sürer.
+# Cron yalnızca zincir bir sebeple koparsa yeniden başlatmak için yedek olarak duruyor.
+
 on:
   schedule:
     - cron: '*/5 * * * *'
@@ -7,20 +12,24 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/metnow-sync.yml'
-      - 'scripts/metnow-sync.py'
   workflow_dispatch:
 
+# Aynı anda tek döngü çalışır, en fazla bir tane sırada bekler (yenisi eskisini iptal eder).
 concurrency:
   group: metnow-sync-group
   cancel-in-progress: false
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   sync-metnow:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 358
+    env:
+      LOOP_MINUTES: 345
+      INTERVAL_SEC: 300
     steps:
       - name: Depoyu Çek
         uses: actions/checkout@v4
@@ -32,18 +41,52 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: MGM + METAR + Radar Verilerini Topla
-        run: python scripts/metnow-sync.py
-
-      - name: Güncellenen Verileri Yayınla
+      - name: 5 dakikalık canlı senkron döngüsü
         run: |
+          set +e  # tek bir tur hata verse de döngü sürsün
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "METFS NOW Sync"
-          git add data/now.json data/radar/ 2>/dev/null || true
-          git rm -f --ignore-unmatch data/radar_comp.jpg 2>/dev/null || true
-          if git diff --staged --quiet; then
-            echo "Verilerde değişiklik yok."
-            exit 0
-          fi
-          git commit -m "chore(metnow): canli gozlem ve radar guncellemesi"
-          git push origin main || (git pull --rebase -X ours origin main && git push origin main)
+          WF=.github/workflows/metnow-sync.yml
+          WF_HASH=$(git hash-object "$WF")
+          END=$(( $(date +%s) + LOOP_MINUTES * 60 ))
+
+          while [ "$(date +%s)" -lt "$END" ]; do
+            echo "::group::Senkron $(TZ=Europe/Istanbul date '+%H:%M:%S')"
+            # Son kodu al (betik güncellemeleri bir sonraki turda devreye girer)
+            git pull --rebase --quiet origin main || { git rebase --abort 2>/dev/null; git reset --hard origin/main; }
+
+            # Workflow dosyası değiştiyse yeni sürümle yeniden başlamak için döngüden çık
+            if [ "$(git hash-object "$WF")" != "$WF_HASH" ]; then
+              echo "Workflow güncellendi, yeni sürüm başlatılıyor."
+              echo "::endgroup::"
+              break
+            fi
+
+            timeout 200 python scripts/metnow-sync.py || echo "Senkron betiği hata verdi, sonraki turda tekrar denenecek."
+
+            git add data/now.json data/radar/ 2>/dev/null || true
+            git rm -f --quiet --ignore-unmatch data/radar_comp.jpg 2>/dev/null || true
+            if git diff --staged --quiet; then
+              echo "Verilerde değişiklik yok."
+            else
+              git commit --quiet -m "chore(metnow): canli gozlem ve radar guncellemesi"
+              for i in 1 2 3; do
+                git push --quiet origin HEAD:main && break
+                git pull --rebase -X theirs --quiet origin main || true
+                sleep 3
+              done
+            fi
+            echo "::endgroup::"
+
+            # Bir sonraki 5 dakikalık saat dilimine kadar bekle (:00, :05, :10 ...)
+            NOW=$(date +%s)
+            NEXT=$(( (NOW / INTERVAL_SEC + 1) * INTERVAL_SEC ))
+            [ "$NEXT" -ge "$END" ] && break
+            sleep $(( NEXT - NOW ))
+          done
+
+      - name: Zinciri yeniden başlat
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run metnow-sync.yml --ref main --repo "${{ github.repository }}"
