@@ -43,7 +43,7 @@ def http_get(url, headers=None, timeout=20):
     return None
 
 
-def valid_num(v, lo=-999.0, hi=99999.0):
+def valid_num(v, lo=-999.0, hi=99999.0, decimals=2):
     if v is None:
         return None
     try:
@@ -52,7 +52,7 @@ def valid_num(v, lo=-999.0, hi=99999.0):
             return None
         if f < lo or f > hi:
             return None
-        return round(f, 2)
+        return round(f, decimals)
     except Exception:
         return None
 
@@ -66,14 +66,15 @@ def load_mgm_meta():
             arr = json.load(f)
         for item in arr:
             sid = item.get("istNo") or item.get("merkezId") or item.get("id")
-            lat = valid_num(item.get("enlem") or item.get("lat"), 34.0, 44.0)
-            lon = valid_num(item.get("boylam") or item.get("lon"), 24.0, 46.0)
+            # Preserve full 5-decimal GPS precision (~1 m accuracy instead of 0.01 deg = 1.1 km truncation!)
+            lat = valid_num(item.get("enlem") or item.get("lat"), 34.0, 44.0, decimals=5)
+            lon = valid_num(item.get("boylam") or item.get("lon"), 24.0, 46.0, decimals=5)
             if sid is not None and lat is not None and lon is not None:
                 meta[int(sid)] = {
                     "name": (item.get("istAd") or item.get("ilce") or item.get("ad") or str(sid)).strip(),
                     "il": (item.get("il") or "").strip(),
-                    "lat": round(lat, 4),
-                    "lon": round(lon, 4),
+                    "lat": lat,
+                    "lon": lon,
                     "elev": int(round(valid_num(item.get("yukseklik") or item.get("rakim"), -50, 4500) or 0)),
                 }
     except Exception as e:
@@ -111,11 +112,19 @@ def collect_mgm(meta):
                     continue
                 seen.add(sid)
                 rh = valid_num(r.get("nem"), 1, 100)
+                # Arızalı düşük nem sensörü elemesi (ör. deniz kenarında %2 nem)
+                if rh is not None and rh <= 4 and m["elev"] < 1400 and t < 22:
+                    rh = None
                 w_kmh = valid_num(r.get("ruzgarHiz"), 0, 250)
                 w_dir = valid_num(r.get("ruzgarYon"), 0, 360)
-                mslp = valid_num(r.get("denizeIndirgenmisBasinc"), 920, 1070)
+                mslp = valid_num(r.get("denizeIndirgenmisBasinc"), 950, 1060)
+                p_akt = valid_num(r.get("aktuelBasinc"), 550, 1065)
+                kap = valid_num(r.get("kapalilik"), 0, 10)
                 p1 = valid_num(r.get("yagis1Saat"), 0, 300)
                 p10 = valid_num(r.get("yagis10Dk"), 0, 100)
+                p0 = valid_num(r.get("yagis00Now"), 0, 100)
+                if p10 is None and p0 is not None:
+                    p10 = p0
                 p24 = valid_num(r.get("yagis24Saat"), 0, 600)
                 snow = valid_num(r.get("karYukseklik"), 0, 500)
                 sst = valid_num(r.get("denizSicaklik"), 0, 40)
@@ -149,6 +158,11 @@ def collect_mgm(meta):
                     rec["wd"] = round(w_dir)
                 if mslp is not None:
                     rec["p"] = round(mslp, 1)
+                if p_akt is not None:
+                    rec["pa"] = round(p_akt, 1)
+                if kap is not None:
+                    # MGM kapalilik 0..8 okta (veya 0..10) -> 0..100%
+                    rec["cld"] = min(100, round(kap * 12.5)) if kap <= 8 else min(100, round(kap * 10))
                 if p1 is not None and p1 > 0:
                     rec["p1"] = p1
                 if p10 is not None and p10 > 0:
@@ -187,8 +201,8 @@ def collect_metar():
         latest[icao] = m
     obs = []
     for icao, m in latest.items():
-        lat = valid_num(m.get("lat"), 34, 44)
-        lon = valid_num(m.get("lon"), 24, 46)
+        lat = valid_num(m.get("lat"), 34, 44, decimals=5)
+        lon = valid_num(m.get("lon"), 24, 46, decimals=5)
         t = valid_num(m.get("temp"), -50, 60)
         if lat is None or lon is None or t is None:
             continue
