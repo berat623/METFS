@@ -418,35 +418,66 @@
     }
   }
 
+  let forecastLoadPromise = null;
+  let forecastShowOverlay = false;
+
   async function loadForecast(showOverlay = false) {
-    if (state.forecastLoading) return;
+    if (showOverlay) {
+      forecastShowOverlay = true;
+      setLoading(true, Math.max(0.15, state.progress || 0.15));
+    }
+    if (forecastLoadPromise) {
+      try {
+        await forecastLoadPromise;
+        if (!state.isNow && state.forecastData) {
+          setLoading(false);
+          rebuildActiveBitmaps();
+          updateForecastTimeLabels();
+        }
+      } catch (err) {
+        if (!state.isNow && forecastShowOverlay) {
+          setLoading(false, 0, err.message || 'Tahmin verileri yüklenemedi.');
+        }
+      }
+      return;
+    }
     state.forecastLoading = true;
-    if (showOverlay) setLoading(true, 0.15);
-    try {
-      state.forecastData = await Engine.loadForecastData(p => { if (showOverlay) setLoading(true, p); }, state.nowData);
-      state.selectedHour = state.forecastData.nowRefHour;
+    forecastLoadPromise = (async () => {
+      const fc = await Engine.loadForecastData(p => {
+        if (forecastShowOverlay && !state.isNow) setLoading(true, p);
+      }, state.nowData);
+      state.forecastData = fc;
+      state.selectedHour = fc.nowRefHour;
       if (!state.isReady) showChrome();
-      setLoading(false);
+      if (!state.isNow) setLoading(false);
       syncModeUI();
       if (!state.isNow) {
         rebuildActiveBitmaps();
         updateForecastTimeLabels();
       }
+    })();
+    try {
+      await forecastLoadPromise;
     } catch (err) {
-      if (showOverlay) setLoading(false, 0, err.message || 'Tahmin verileri yüklenemedi.');
+      if (forecastShowOverlay && !state.isNow) {
+        setLoading(false, 0, err.message || 'Tahmin verileri yüklenemedi.');
+      }
     } finally {
       state.forecastLoading = false;
+      forecastShowOverlay = false;
+      forecastLoadPromise = null;
     }
   }
 
   async function toggleMode() {
     stopPlay();
     state.isNow = !state.isNow;
+    if (state.errorMessage) setLoading(false);
     renderLayerChips();
     syncModeUI();
 
     if (!state.isNow) {
-      // Focus Kocaeli/Marmara domain for METFS 1 KM
+      // Focus Kocaeli/Marmara domain for METFS 1 CM
       map.flyTo([Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON], 9.2, { duration: 0.6 });
       if (!state.forecastData) {
         await loadForecast(true);

@@ -28,7 +28,7 @@ jobs:
     timeout-minutes: 10
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}
     steps:
       - name: Depoyu Çek
         uses: actions/checkout@v4
@@ -38,7 +38,7 @@ jobs:
 
       - name: Canlı veriyi data dalından al
         run: |
-          # data/now.json + data/radar/ main'de tutulmuyor; senkron döngüsü bunları `data` dalına yazıyor
+          # data/now.json + data/ukmo_grid.json + data/radar/ main'de tutulmuyor; senkron döngüsü bunları `data` dalına yazıyor
           if git fetch --quiet --depth 1 origin data; then
             git archive FETCH_HEAD data | tar -x
             echo "Canlı veri: $(git log -1 --format=%s FETCH_HEAD)"
@@ -60,6 +60,30 @@ jobs:
         with:
           path: _site
 
-      - name: Yayınla
-        id: deployment
+      - name: Yayınla (1. deneme)
+        id: deploy1
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Geçici hata sonrası bekleme (1)
+        if: steps.deploy1.outcome == 'failure'
+        run: |
+          echo "GitHub Pages geçici yayın hatası verdi, 20 sn sonra tekrar deneniyor..."
+          sleep 20
+
+      - name: Yayınla (2. deneme)
+        id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Geçici hata sonrası bekleme (2)
+        if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        run: |
+          echo "GitHub Pages 2. deneme geçici hata verdi, 35 sn sonra son kez deneniyor..."
+          sleep 35
+
+      - name: Yayınla (3. deneme)
+        id: deploy3
+        if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
         uses: actions/deploy-pages@v4

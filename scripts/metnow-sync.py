@@ -471,10 +471,12 @@ def update_kalman_station_bias(all_obs, now_sec):
 def sync_ukmo_grid():
     """
     Open-Meteo UKMO 10 km deterministik modelinin en son çalıştırmasını (00Z/06Z/12Z/18Z)
-    meta.json üzerinden kontrol eder; yeni çalıştırma çıktığı anda 10x12 (120 nokta) ızgarayı
-    tek seferde indirip data/ukmo_grid.json olarak önbelleğe alır.
+    meta.json üzerinden kontrol eder; yeni çalıştırma çıktığı anda 9x11 (99 nokta) ızgarayı
+    (yüzey + 925/850/700/500/300 hPa Skew-T üst atmosfer dahil) tek seferde indirip
+    data/ukmo_grid.json olarak önbelleğe alır.
     Böylece tarayıcı kullanıcıları Open-Meteo HTTP 429 limitine ASLA takılmaz!
     """
+    SCHEMA_VER = 2
     meta_url = "https://api.open-meteo.com/data/ukmo_global_deterministic_10km/static/meta.json"
     raw_meta = http_get(meta_url, timeout=15)
     if not raw_meta:
@@ -490,12 +492,17 @@ def sync_ukmo_grid():
         try:
             with open(UKMO_JSON, "r", encoding="utf-8") as f:
                 cur = json.load(f)
-            if cur.get("runAvailSec") == run_avail and len(cur.get("points") or []) >= 60:
+            if (
+                cur.get("schemaVer") == SCHEMA_VER
+                and cur.get("runInitSec") == run_init
+                and cur.get("runAvailSec") == run_avail
+                and len(cur.get("points") or []) >= 60
+            ):
                 return f"up-to-date(init={run_init})"
         except Exception:
             pass
 
-    rows, cols = 10, 12
+    rows, cols = 9, 11
     lat_min, lat_max = 39.55, 41.25
     lon_min, lon_max = 28.05, 30.40
     lats, lons = [], []
@@ -512,13 +519,14 @@ def sync_ukmo_grid():
         "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
         "visibility", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m", "cape", "pressure_msl",
         "temperature_925hPa", "relative_humidity_925hPa", "geopotential_height_925hPa",
-        "temperature_850hPa", "relative_humidity_850hPa", "geopotential_height_850hPa",
-        "temperature_700hPa", "relative_humidity_700hPa", "geopotential_height_700hPa",
-        "temperature_500hPa", "wind_speed_500hPa", "wind_direction_500hPa", "geopotential_height_500hPa"
+        "temperature_850hPa", "relative_humidity_850hPa", "wind_speed_850hPa", "wind_direction_850hPa", "geopotential_height_850hPa",
+        "temperature_700hPa", "relative_humidity_700hPa", "wind_speed_700hPa", "wind_direction_700hPa", "geopotential_height_700hPa",
+        "temperature_500hPa", "relative_humidity_500hPa", "wind_speed_500hPa", "wind_direction_500hPa", "geopotential_height_500hPa",
+        "temperature_300hPa", "relative_humidity_300hPa", "wind_speed_300hPa", "wind_direction_300hPa", "geopotential_height_300hPa"
     ])
 
     all_pts = []
-    chunk_size = 30
+    chunk_size = 33
     for c0 in range(0, len(lats), chunk_size):
         la_s = ",".join(lats[c0:c0 + chunk_size])
         lo_s = ",".join(lons[c0:c0 + chunk_size])
@@ -528,12 +536,18 @@ def sync_ukmo_grid():
             f"&forecast_days=8&timezone=UTC&timeformat=unixtime"
         )
         raw_chunk = None
+        last_err = ""
         for attempt in range(3):
-            raw_chunk = http_get(url, timeout=35)
-            if raw_chunk:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA})
+                with urllib.request.urlopen(req, timeout=40) as resp:
+                    raw_chunk = resp.read()
                 break
-            time.sleep(3.0 * (attempt + 1))
+            except Exception as exc:
+                last_err = str(exc)
+                time.sleep(3.5 * (attempt + 1))
         if not raw_chunk:
+            print(f"UKMO chunk={c0} hata: {last_err}")
             return f"fetch-failed(chunk={c0})"
         try:
             parsed = json.loads(raw_chunk.decode("utf-8"))
@@ -542,7 +556,7 @@ def sync_ukmo_grid():
         arr = parsed if isinstance(parsed, list) else [parsed]
         all_pts.extend(arr)
         if c0 + chunk_size < len(lats):
-            time.sleep(2.0)
+            time.sleep(2.2)
 
     if len(all_pts) != rows * cols:
         return f"incomplete({len(all_pts)})"
@@ -554,30 +568,30 @@ def sync_ukmo_grid():
         if v is not None:
             valid_h = h_i + 1
     max_h = max(24, min(169, valid_h))
+    shared_time = all_pts[0].get("hourly", {}).get("time", [])[:max_h]
 
     compact_pts = []
     for item in all_pts:
         hr_in = item.get("hourly", {})
         hr_out = {}
         for k, arr in hr_in.items():
-            if not isinstance(arr, list):
+            if k == "time" or not isinstance(arr, list):
                 continue
             sl = arr[:max_h]
-            if k == "time":
-                hr_out[k] = sl
-            else:
-                hr_out[k] = [round(v, 1) if isinstance(v, float) else v for v in sl]
+            hr_out[k] = [round(v, 1) if isinstance(v, float) else v for v in sl]
         compact_pts.append({
             "elevation": round(float(item.get("elevation") or 0), 1),
             "hourly": hr_out,
         })
 
     out_obj = {
+        "schemaVer": SCHEMA_VER,
         "rows": rows,
         "cols": cols,
         "runInitSec": run_init,
         "runAvailSec": run_avail,
         "updatedEpochSec": int(time.time()),
+        "time": shared_time,
         "points": compact_pts,
     }
     with open(UKMO_JSON, "w", encoding="utf-8") as f:

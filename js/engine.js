@@ -2183,16 +2183,23 @@ window.METFS_ENGINE = (function () {
   }
 
   // Resilient JSON fetch with automatic exponential backoff for HTTP 429 / transient 5xx
+  let openMeteo429Until = 0;
+
   async function fetchJsonWithRetry(url, errPrefix, maxTries = 3) {
     let lastStatus = 0;
+    const isOM = url.includes('open-meteo.com');
     for (let attempt = 0; attempt < maxTries; attempt++) {
       try {
         const res = await fetch(url);
         if (res.ok) return await res.json();
         lastStatus = res.status;
+        if (res.status === 429 && isOM) openMeteo429Until = Date.now() + 10 * 60 * 1000;
         if (res.status === 429 || res.status >= 500) {
-          await new Promise(r => setTimeout(r, 1400 * Math.pow(2, attempt)));
-          continue;
+          if (attempt < maxTries - 1) {
+            await new Promise(r => setTimeout(r, 1400 * Math.pow(2, attempt)));
+            continue;
+          }
+          break;
         }
         throw new Error(`${errPrefix} (HTTP ${res.status})`);
       } catch (err) {
@@ -2205,24 +2212,43 @@ window.METFS_ENGINE = (function () {
     throw new Error(`${errPrefix} (HTTP ${lastStatus})`);
   }
 
-  let latestCachedUkmo = null; // Stores CDN data/ukmo_grid.json so 7g Table, Ensemble & Skew-T never fail on 429!
+  let latestCachedUkmo = null; // Stores CDN data/ukmo_grid.json so METFS 1 CM, 7g Table, Ensemble & Skew-T never fail on 429!
+  let latestCachedUkmoTs = 0;
+  let ukmoCachePromise = null;
 
-  async function ensureCachedUkmoGrid() {
-    if (latestCachedUkmo) return latestCachedUkmo;
-    try {
-      const cRes = await fetch('data/ukmo_grid.json?t=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
-      if (cRes.ok) {
-        const cached = await cRes.json();
-        const pts = cached?.points;
-        const times0 = pts?.[0]?.hourly?.time;
-        const nowSecChk = Math.floor(Date.now() / 1000);
-        if (Array.isArray(pts) && pts.length >= 48 && Array.isArray(times0) && times0[times0.length - 1] > nowSecChk + 3600) {
-          latestCachedUkmo = cached;
-          return cached;
-        }
+  async function ensureCachedUkmoGrid(forceRefresh = false) {
+    if (!forceRefresh && latestCachedUkmo && (Date.now() - latestCachedUkmoTs) < 15 * 60 * 1000) {
+      return latestCachedUkmo;
+    }
+    if (ukmoCachePromise) return ukmoCachePromise;
+    ukmoCachePromise = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const bust = forceRefresh ? Date.now() : Math.floor(Date.now() / 60000);
+          const cRes = await fetch('data/ukmo_grid.json?t=' + bust, { cache: 'no-store' });
+          if (cRes.ok) {
+            const cached = await cRes.json();
+            const pts = cached?.points;
+            // Support both compact schema v2 (shared top-level `time`) and schema v1 (`points[k].hourly.time`)
+            const sharedTime = Array.isArray(cached?.time) ? cached.time : pts?.[0]?.hourly?.time;
+            const nowSecChk = Math.floor(Date.now() / 1000);
+            if (Array.isArray(pts) && pts.length >= 48 && Array.isArray(sharedTime) && sharedTime[sharedTime.length - 1] > nowSecChk + 3600) {
+              for (let k = 0; k < pts.length; k++) {
+                if (pts[k]?.hourly && !Array.isArray(pts[k].hourly.time)) {
+                  pts[k].hourly.time = sharedTime;
+                }
+              }
+              latestCachedUkmo = cached;
+              latestCachedUkmoTs = Date.now();
+              return cached;
+            }
+          }
+        } catch {}
+        if (attempt === 0) await new Promise(r => setTimeout(r, 600));
       }
-    } catch {}
-    return null;
+      return latestCachedUkmo;
+    })().finally(() => { ukmoCachePromise = null; });
+    return ukmoCachePromise;
   }
 
   function interpolateUkmoPointHourly(cached, lat, lon) {
@@ -2889,14 +2915,18 @@ window.METFS_ENGINE = (function () {
     }
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
     let json = null;
-    try {
-      json = await fetchJsonWithRetry(url, 'Skew-T profili indirilemedi', 2);
-    } catch (err) {
-      // Fallback to pre-synced CDN UKMO grid (surface + 925/850/700/500 hPa) if user IP hits HTTP 429!
-      const cachedGrid = await ensureCachedUkmoGrid();
-      const synth = interpolateUkmoPointHourly(cachedGrid, lat, lon);
-      if (!synth) throw err;
-      json = synth;
+    const cachedGrid = await ensureCachedUkmoGrid();
+    const synthFast = interpolateUkmoPointHourly(cachedGrid, lat, lon);
+    // If Open-Meteo is currently rate-limited on this IP, jump immediately to CDN cache (0 ms wait!)
+    if (Date.now() < openMeteo429Until && synthFast) {
+      json = synthFast;
+    } else {
+      try {
+        json = await fetchJsonWithRetry(url, 'Skew-T profili indirilemedi', synthFast ? 1 : 2);
+      } catch (err) {
+        if (!synthFast) throw err;
+        json = synthFast;
+      }
     }
     // Trim trailing null hours beyond UKMO 169h deterministic horizon
     const tArr = json.hourly?.temperature_2m || [];
@@ -2919,11 +2949,12 @@ window.METFS_ENGINE = (function () {
     const rawL = [];
     for (const p of SKEWT_LEVELS) {
       const tc = h[`temperature_${p}hPa`]?.[hourIdx];
-      const rh = h[`relative_humidity_${p}hPa`]?.[hourIdx];
+      const rhRaw = h[`relative_humidity_${p}hPa`]?.[hourIdx];
+      const rh = rhRaw != null ? rhRaw : 50;
       const wsKmh = h[`wind_speed_${p}hPa`]?.[hourIdx] ?? 0;
       const wd = h[`wind_direction_${p}hPa`]?.[hourIdx] ?? 0;
       const gh = h[`geopotential_height_${p}hPa`]?.[hourIdx];
-      if (tc != null && rh != null && gh != null) {
+      if (tc != null && gh != null) {
         const rad = (wd * Math.PI) / 180;
         const wMs = wsKmh / 3.6;
         rawL.push({ p, tK: tc + 273.15, rh: Math.max(1, Math.min(100, rh)), gh, u: -wMs * Math.sin(rad), v: -wMs * Math.cos(rad) });

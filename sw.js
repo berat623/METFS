@@ -1,4 +1,4 @@
-const CACHE = 'metfs-web-v34';
+const CACHE = 'metfs-web-v35';
 const ASSETS = [
   './',
   './index.html',
@@ -29,10 +29,17 @@ self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
 
-  // Canlı veri dosyaları her zaman önce ağdan çekilir
-  if (url.origin === location.origin && url.pathname.startsWith('/data/') || url.pathname.includes('/data/')) {
+  // Canlı veri dosyaları her zaman önce ağdan çekilir; son başarılı kopya çevrimdışı/hata yedeği olarak tutulur
+  if (url.origin === location.origin && (url.pathname.startsWith('/data/') || url.pathname.includes('/data/'))) {
+    const cleanKey = new Request(url.origin + url.pathname);
     e.respondWith(
-      fetch(e.request, { cache: 'no-store' }).catch(() => caches.match(e.request))
+      fetch(e.request, { cache: 'no-store' }).then(res => {
+        if (res && res.ok && (url.pathname.endsWith('now.json') || url.pathname.endsWith('ukmo_grid.json'))) {
+          const clone = res.clone();
+          caches.open(CACHE).then(c => c.put(cleanKey, clone));
+        }
+        return res;
+      }).catch(() => caches.match(cleanKey).then(hit => hit || caches.match(e.request)))
     );
     return;
   }
