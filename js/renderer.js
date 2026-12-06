@@ -248,20 +248,22 @@ window.METFS_RENDERER = (function () {
   function drawMapValueLabels(ctx, map, state, w, h) {
     const Engine = window.METFS_ENGINE;
     const paramId = state.selectedParameter;
-    const stepPx = window.innerWidth <= 768 ? 56 : 64;
+    const stepPx = window.innerWidth <= 768 ? 60 : 68;
+    const startY = 86;
+    const startX = 48;
 
     ctx.save();
     ctx.font = '600 11.5px Poppins, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(8, 12, 20, 0.86)';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(8, 12, 20, 0.90)';
+    ctx.lineWidth = 3.2;
     ctx.fillStyle = '#FFFFFF';
 
-    // Ventusky-style dense clean floating numbers on a uniform screen grid
-    for (let sy = 68; sy < h - 92; sy += stepPx) {
-      for (let sx = 42; sx < w - 42; sx += stepPx) {
+    // Ventusky-style clean floating numbers positioned cleanly away from wind arrows
+    for (let sy = startY; sy < h - 94; sy += stepPx) {
+      for (let sx = startX; sx < w - 46; sx += stepPx) {
         const ll = map.containerPointToLatLng([sx, sy]);
         const { val } = Engine.evalAtPointSync(ll.lat, ll.lng, paramId, state);
         const txt = formatParamShort(paramId, val);
@@ -356,7 +358,9 @@ window.METFS_RENDERER = (function () {
     const fineGrid = isNow ? state.nowData?.marmaraGrid : null;
     if (!baseGrid) return;
 
-    const spacingPx = 36;
+    const spacingPx = window.innerWidth <= 768 ? 44 : 40;
+    const valStep = window.innerWidth <= 768 ? 60 : 68;
+    const avoidLabels = Boolean(state.showMapValues);
     const dBase = baseGrid.domain;
     const dFine = fineGrid ? fineGrid.domain : null;
     const useFine = Boolean(fineGrid && map.getZoom() >= 8.5);
@@ -365,8 +369,16 @@ window.METFS_RENDERER = (function () {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    for (let sy = 56; sy < h - 90; sy += spacingPx) {
-      for (let sx = 40; sx < w - 40; sx += spacingPx) {
+    for (let sy = 62; sy < h - 90; sy += spacingPx) {
+      for (let sx = 34; sx < w - 34; sx += spacingPx) {
+        // Avoid colliding with map value numbers when both are visible
+        if (avoidLabels) {
+          const rx = Math.abs(((sx - 48) % valStep + valStep) % valStep);
+          const ry = Math.abs(((sy - 86) % valStep + valStep) % valStep);
+          const dx = Math.min(rx, valStep - rx);
+          const dy = Math.min(ry, valStep - ry);
+          if (dx < 22 && dy < 14) continue;
+        }
         const ll = map.containerPointToLatLng([sx, sy]);
         if (ll.lat < dBase.LAT_MIN || ll.lat > dBase.LAT_MAX || ll.lng < dBase.LON_MIN || ll.lng > dBase.LON_MAX) continue;
         const g = (useFine && ll.lat >= dFine.LAT_MIN && ll.lat <= dFine.LAT_MAX && ll.lng >= dFine.LON_MIN && ll.lng <= dFine.LON_MAX)

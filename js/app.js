@@ -371,7 +371,12 @@
     state.nowRefreshing = true;
     nowRefreshBtn.classList.add('spinning');
     try {
-      state.nowData = await Engine.loadNowData(p => { if (showOverlay) setLoading(true, p); });
+      const [nowRes] = await Promise.all([
+        Engine.loadNowData(p => { if (showOverlay) setLoading(true, p * 0.85); }),
+        Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).catch(() => {})
+      ]);
+      if (showOverlay) setLoading(true, 1.0);
+      state.nowData = nowRes;
       if (!state.isReady) showChrome();
       setLoading(false);
       syncModeUI();

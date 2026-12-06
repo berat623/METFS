@@ -1221,9 +1221,7 @@ input[type="checkbox"].m3-switch:checked::after {
   body.point-open .legend-card,
   body.point-open .right-fabs,
   body.point-open .hover-readout {
-    opacity: 0 !important;
-    pointer-events: none !important;
-    transition: opacity 0.15s ease;
+    display: none !important;
   }
 }
 
