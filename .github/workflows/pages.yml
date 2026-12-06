@@ -3,7 +3,8 @@ name: METFS Site Yayını
 # Siteyi GitHub Pages'e doğrudan bu workflow ile yayınlar.
 # (GitHub'ın otomatik "Deploy from a branch" yayınındaki saatte ~10 yayın sınırı burada yok.)
 # - Kod değişikliklerinde: main'e push ile tetiklenir.
-# - Canlı veri güncellemelerinde: metnow-sync döngüsü her commit sonrası workflow_dispatch ile tetikler.
+# - Canlı veri güncellemelerinde: metnow-sync döngüsü `data` dalına her yazışta workflow_dispatch ile tetikler.
+# Site = main'deki kod + `data` dalındaki son canlı veri (data/now.json, data/radar/).
 # Gereken ayar: Settings → Pages → Build and deployment → Source: "GitHub Actions".
 
 on:
@@ -34,6 +35,16 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
+
+      - name: Canlı veriyi data dalından al
+        run: |
+          # data/now.json + data/radar/ main'de tutulmuyor; senkron döngüsü bunları `data` dalına yazıyor
+          if git fetch --quiet --depth 1 origin data; then
+            git archive FETCH_HEAD data | tar -x
+            echo "Canlı veri: $(git log -1 --format=%s FETCH_HEAD)"
+          else
+            echo "::warning::data dalı bulunamadı, site canlı veri olmadan yayınlanıyor."
+          fi
 
       - name: Site dosyalarını hazırla
         run: |

@@ -6,3 +6,7 @@ Desktop.ini
 # Temporary files
 *.tmp
 *.log
+
+# Canli veri main yerine `data` dalinda tutulur (bkz. .github/workflows/metnow-sync.yml)
+data/now.json
+data/radar/

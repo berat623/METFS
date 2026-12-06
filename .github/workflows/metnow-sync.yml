@@ -4,6 +4,10 @@ name: METFS NOW Canlı Gözlem Senkronizasyonu
 # Bu yüzden iş kendi içinde her 5 dakikada bir (saat :00, :05, :10 ...) veriyi günceller,
 # ~5 saat 45 dk sonra kendini workflow_dispatch ile yeniden başlatır ve zincir 7/24 sürer.
 # Cron yalnızca zincir bir sebeple koparsa yeniden başlatmak için yedek olarak duruyor.
+#
+# Canlı veri (data/now.json + data/radar/) main'e commit'lenmez: depo geçmişi şişmesin diye
+# her seferinde üzerine yazılan tek commit'lik `data` dalına force-push edilir.
+# Site yayını (pages.yml) main'deki kod + data dalındaki son veriyi birleştirir.
 
 on:
   schedule:
@@ -51,11 +55,20 @@ jobs:
           WF=.github/workflows/metnow-sync.yml
           WF_HASH=$(git hash-object "$WF")
           END=$(( $(date +%s) + LOOP_MINUTES * 60 ))
+          IDX="$RUNNER_TEMP/data.idx"
+
+          # Son yayınlanan veriyi geri yükle (bir radar o turda alınamazsa önceki resmi korunur)
+          if git fetch --quiet --depth 1 origin data; then
+            git archive FETCH_HEAD data | tar -x
+            LAST_TREE=$(git rev-parse FETCH_HEAD^{tree})
+          else
+            LAST_TREE=""
+          fi
 
           while [ "$(date +%s)" -lt "$END" ]; do
             echo "::group::Senkron $(TZ=Europe/Istanbul date '+%H:%M:%S')"
             # Son kodu al (betik güncellemeleri bir sonraki turda devreye girer)
-            git pull --rebase --quiet origin main || { git rebase --abort 2>/dev/null; git reset --hard origin/main; }
+            git pull --rebase --quiet origin main || { git rebase --abort 2>/dev/null; git fetch --quiet origin main && git reset --hard origin/main; }
 
             # Workflow dosyası değiştiyse yeni sürümle yeniden başlamak için döngüden çık
             if [ "$(git hash-object "$WF")" != "$WF_HASH" ]; then
@@ -66,21 +79,21 @@ jobs:
 
             timeout 200 python scripts/metnow-sync.py || echo "Senkron betiği hata verdi, sonraki turda tekrar denenecek."
 
-            git add data/now.json data/radar/ 2>/dev/null || true
-            git rm -f --quiet --ignore-unmatch data/radar_comp.jpg 2>/dev/null || true
-            if git diff --staged --quiet; then
-              echo "Verilerde değişiklik yok."
-            else
-              git commit --quiet -m "chore(metnow): canli gozlem ve radar guncellemesi"
-              PUSHED=0
-              for i in 1 2 3; do
-                git push --quiet origin HEAD:main && { PUSHED=1; break; }
-                git pull --rebase -X theirs --quiet origin main || true
-                sleep 3
-              done
-              # Bot commit'leri push tetiklemediği için siteyi yayın workflow'unu doğrudan çağırarak yayınla
-              if [ "$PUSHED" = 1 ]; then
-                gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY" || echo "Yayın tetiklenemedi."
+            # data/now.json + data/radar/ -> tek commit'lik `data` dalı (main'e dokunmaz)
+            if [ -f data/now.json ]; then
+              rm -f "$IDX"
+              GIT_INDEX_FILE="$IDX" git add -f data/now.json data/radar
+              TREE=$(GIT_INDEX_FILE="$IDX" git write-tree)
+              if [ "$TREE" = "$LAST_TREE" ]; then
+                echo "Verilerde değişiklik yok."
+              else
+                COMMIT=$(git commit-tree "$TREE" -m "canli gozlem ve radar verisi $(TZ=Europe/Istanbul date '+%Y-%m-%d %H:%M')")
+                if git push --quiet --force origin "$COMMIT:refs/heads/data"; then
+                  LAST_TREE="$TREE"
+                  gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY" || echo "Yayın tetiklenemedi."
+                else
+                  echo "data dalına push başarısız, sonraki turda tekrar denenecek."
+                fi
               fi
             fi
             echo "::endgroup::"
