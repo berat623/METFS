@@ -518,7 +518,7 @@ def sync_ukmo_grid():
     ])
 
     all_pts = []
-    chunk_size = 40
+    chunk_size = 30
     for c0 in range(0, len(lats), chunk_size):
         la_s = ",".join(lats[c0:c0 + chunk_size])
         lo_s = ",".join(lons[c0:c0 + chunk_size])
@@ -532,9 +532,9 @@ def sync_ukmo_grid():
             raw_chunk = http_get(url, timeout=35)
             if raw_chunk:
                 break
-            time.sleep(2.5 * (attempt + 1))
+            time.sleep(3.0 * (attempt + 1))
         if not raw_chunk:
-            return "fetch-failed"
+            return f"fetch-failed(chunk={c0})"
         try:
             parsed = json.loads(raw_chunk.decode("utf-8"))
         except Exception:
@@ -542,7 +542,7 @@ def sync_ukmo_grid():
         arr = parsed if isinstance(parsed, list) else [parsed]
         all_pts.extend(arr)
         if c0 + chunk_size < len(lats):
-            time.sleep(1.2)
+            time.sleep(2.0)
 
     if len(all_pts) != rows * cols:
         return f"incomplete({len(all_pts)})"

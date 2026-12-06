@@ -2205,14 +2205,10 @@ window.METFS_ENGINE = (function () {
     throw new Error(`${errPrefix} (HTTP ${lastStatus})`);
   }
 
-  // ---- METFS 1 CM: Latest Deterministic 10 km Grid (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
-  // Priority 1: Pre-synced CDN data/ukmo_grid.json (auto-updated on every 00Z/06Z/12Z/18Z run -> ZERO HTTP 429!)
-  // Priority 2: Polite chunked Open-Meteo fallback with retry if CDN cache is missing or stale.
-  async function loadForecastData(onProgress, nowData = null) {
-    if (onProgress) onProgress(0.15);
-    let rows = 10, cols = 12, list = null, runInitSec = 0;
+  let latestCachedUkmo = null; // Stores CDN data/ukmo_grid.json so 7g Table, Ensemble & Skew-T never fail on 429!
 
-    // 1. Try instant CDN-cached latest run from our own `data` branch (zero Open-Meteo rate limit!)
+  async function ensureCachedUkmoGrid() {
+    if (latestCachedUkmo) return latestCachedUkmo;
     try {
       const cRes = await fetch('data/ukmo_grid.json?t=' + Math.floor(Date.now() / 60000), { cache: 'no-store' });
       if (cRes.ok) {
@@ -2221,13 +2217,67 @@ window.METFS_ENGINE = (function () {
         const times0 = pts?.[0]?.hourly?.time;
         const nowSecChk = Math.floor(Date.now() / 1000);
         if (Array.isArray(pts) && pts.length >= 48 && Array.isArray(times0) && times0[times0.length - 1] > nowSecChk + 3600) {
-          rows = cached.rows || 10;
-          cols = cached.cols || 12;
-          list = pts;
-          runInitSec = cached.runInitSec || times0[0];
+          latestCachedUkmo = cached;
+          return cached;
         }
       }
     } catch {}
+    return null;
+  }
+
+  function interpolateUkmoPointHourly(cached, lat, lon) {
+    if (!cached || lat < KOCAELI.LAT_MIN || lat > KOCAELI.LAT_MAX || lon < KOCAELI.LON_MIN || lon > KOCAELI.LON_MAX) return null;
+    const R = cached.rows || 10, C = cached.cols || 12, pts = cached.points;
+    if (!pts || pts.length !== R * C) return null;
+    const fy = ((KOCAELI.LAT_MAX - lat) / (KOCAELI.LAT_MAX - KOCAELI.LAT_MIN)) * (R - 1);
+    const fx = ((lon - KOCAELI.LON_MIN) / (KOCAELI.LON_MAX - KOCAELI.LON_MIN)) * (C - 1);
+    const j0 = Math.max(0, Math.min(R - 2, Math.floor(fy)));
+    const i0 = Math.max(0, Math.min(C - 2, Math.floor(fx)));
+    const ty = fy - j0, tx = fx - i0;
+    const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+    const p00 = pts[j0 * C + i0], p10 = pts[j0 * C + i0 + 1], p01 = pts[(j0 + 1) * C + i0], p11 = pts[(j0 + 1) * C + i0 + 1];
+    const elev = (p00.elevation || 0) * w00 + (p10.elevation || 0) * w10 + (p01.elevation || 0) * w01 + (p11.elevation || 0) * w11;
+    const times = p00.hourly.time;
+    const H = times.length;
+    const hourly = { time: times.slice() };
+    for (const key of Object.keys(p00.hourly)) {
+      if (key === 'time') continue;
+      const a00 = p00.hourly[key], a10 = p10.hourly[key], a01 = p01.hourly[key], a11 = p11.hourly[key];
+      if (!Array.isArray(a00)) continue;
+      const out = new Array(H);
+      const isDir = key.includes('direction');
+      for (let h = 0; h < H; h++) {
+        const v00 = a00[h], v10 = a10[h], v01 = a01[h], v11 = a11[h];
+        if (v00 == null || v10 == null || v01 == null || v11 == null) { out[h] = v00 ?? v10 ?? v01 ?? v11 ?? null; continue; }
+        if (isDir) {
+          const r00 = v00 * Math.PI / 180, r10 = v10 * Math.PI / 180, r01 = v01 * Math.PI / 180, r11 = v11 * Math.PI / 180;
+          const sx = Math.sin(r00) * w00 + Math.sin(r10) * w10 + Math.sin(r01) * w01 + Math.sin(r11) * w11;
+          const cx = Math.cos(r00) * w00 + Math.cos(r10) * w10 + Math.cos(r01) * w01 + Math.cos(r11) * w11;
+          out[h] = ((Math.atan2(sx, cx) * 180) / Math.PI + 360) % 360;
+        } else {
+          out[h] = v00 * w00 + v10 * w10 + v01 * w01 + v11 * w11;
+        }
+      }
+      hourly[key] = out;
+    }
+    return { elevation: elev, hourly };
+  }
+
+  // ---- METFS 1 CM: Latest Deterministic 10 km Grid (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
+  // Priority 1: Pre-synced CDN data/ukmo_grid.json (auto-updated on every 00Z/06Z/12Z/18Z run -> ZERO HTTP 429!)
+  // Priority 2: Polite chunked Open-Meteo fallback with retry if CDN cache is missing or stale.
+  async function loadForecastData(onProgress, nowData = null) {
+    if (onProgress) onProgress(0.15);
+    let rows = 10, cols = 12, list = null, runInitSec = 0;
+
+    // 1. Try instant CDN-cached latest run from our own `data` branch (zero Open-Meteo rate limit!)
+    const cached = await ensureCachedUkmoGrid();
+    if (cached) {
+      rows = cached.rows || 10;
+      cols = cached.cols || 12;
+      list = cached.points;
+      runInitSec = cached.runInitSec || list[0].hourly.time[0];
+    }
 
     const latNums = [], lonNums = [];
     if (!list) {
@@ -2652,17 +2702,22 @@ window.METFS_ENGINE = (function () {
     if (hit && (Date.now() - hit.ts) < 30 * 60 * 1000) {
       return Object.assign({}, hit.data, { locationName: locationName || hit.data.locationName });
     }
-    const vars = [
-      'temperature_2m', 'apparent_temperature', 'dew_point_2m', 'relative_humidity_2m',
-      'cloud_cover', 'wind_speed_10m', 'wind_direction_10m', 'precipitation',
-      'snowfall', 'weather_code', 'visibility', 'cape', 'pressure_msl',
-      'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
-      'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
-      'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
-      'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa'
-    ].join(',');
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
-    const json = await fetchJsonWithRetry(url, 'Konum tablosu indirilemedi', 3);
+    // Fast zero-429 path: use pre-synced latest UKMO CDN grid directly for points inside Kocaeli/Marmara!
+    const cachedGrid = await ensureCachedUkmoGrid();
+    let json = interpolateUkmoPointHourly(cachedGrid, lat, lon);
+    if (!json) {
+      const vars = [
+        'temperature_2m', 'apparent_temperature', 'dew_point_2m', 'relative_humidity_2m',
+        'cloud_cover', 'wind_speed_10m', 'wind_direction_10m', 'precipitation',
+        'snowfall', 'weather_code', 'visibility', 'cape', 'pressure_msl',
+        'temperature_925hPa', 'relative_humidity_925hPa', 'geopotential_height_925hPa',
+        'temperature_850hPa', 'relative_humidity_850hPa', 'geopotential_height_850hPa',
+        'temperature_700hPa', 'relative_humidity_700hPa', 'geopotential_height_700hPa',
+        'temperature_500hPa', 'wind_speed_500hPa', 'wind_direction_500hPa'
+      ].join(',');
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
+      json = await fetchJsonWithRetry(url, 'Konum tablosu indirilemedi', 3);
+    }
     const h = json.hourly;
     const ukElev = json.elevation || 0;
     const demElev = elevOverrideM != null ? elevOverrideM : (await sampleElevationM(lat, lon) ?? ukElev);
@@ -2833,7 +2888,16 @@ window.METFS_ENGINE = (function () {
       vars.push(`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `wind_speed_${p}hPa`, `wind_direction_${p}hPa`, `geopotential_height_${p}hPa`);
     }
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime`;
-    const json = await fetchJsonWithRetry(url, 'Skew-T profili indirilemedi', 3);
+    let json = null;
+    try {
+      json = await fetchJsonWithRetry(url, 'Skew-T profili indirilemedi', 2);
+    } catch (err) {
+      // Fallback to pre-synced CDN UKMO grid (surface + 925/850/700/500 hPa) if user IP hits HTTP 429!
+      const cachedGrid = await ensureCachedUkmoGrid();
+      const synth = interpolateUkmoPointHourly(cachedGrid, lat, lon);
+      if (!synth) throw err;
+      json = synth;
+    }
     // Trim trailing null hours beyond UKMO 169h deterministic horizon
     const tArr = json.hourly?.temperature_2m || [];
     let validLen = 0;
