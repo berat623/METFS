@@ -1139,6 +1139,20 @@
     a.click();
   };
 
+  // Register Service Worker
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  // Maintenance gate: halt background network loading and keep overlay locked & unclosable
+  if (document.getElementById('maintenance-screen')) {
+    if (loadingOverlay) loadingOverlay.classList.add('hidden');
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') e.preventDefault();
+    }, true);
+    return;
+  }
+
   // Auto-refresh METFS NOW every 5 minutes when tab is visible + immediate check on tab focus
   setInterval(() => {
     if (!document.hidden && state.isNow && !state.nowRefreshing) loadNow(false);
@@ -1149,11 +1163,6 @@
       if (ageSec >= 240) loadNow(false);
     }
   });
-
-  // Register Service Worker
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
 
   // ---- Boot Sequence (AŞAMA 4: Start in METFS NOW, preload METFS 1 KM in background) ----
   loadNow(true).then(() => {
