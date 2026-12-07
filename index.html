@@ -31,21 +31,15 @@
   </script>
 </head>
 <body>
-  <!-- Fullscreen Unclosable Maintenance Mode Overlay -->
-  <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maint-title" aria-describedby="maint-desc" style="position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 20% 20%,#17253D 0%,#0B111C 60%,#070A10 100%);color:#F1F5F9;">
+  <!-- Fullscreen Unclosable Minimal Maintenance Mode Overlay -->
+  <div id="maintenance-screen" class="maintenance-screen" role="alertdialog" aria-modal="true" aria-labelledby="maint-title" aria-describedby="maint-hours" style="position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;padding:24px;background:#0B111C;color:#F8FAFC;">
     <div class="maintenance-card">
       <div class="maintenance-icon-wrap" aria-hidden="true">
         <span class="material-symbols-rounded">engineering</span>
       </div>
-      <div class="maintenance-brand">METFS 1 CM · METFS NOW</div>
       <h1 id="maint-title" class="maintenance-title">Bakım Çalışması Yapılıyor</h1>
-      <p id="maint-desc" class="maintenance-desc">
-        Sistem şu anda güncelleme ve iyileştirme çalışmaları nedeniyle geçici olarak erişime kapatılmıştır. Çalışmalar tamamlandığında yeniden açılacaktır.
-      </p>
-      <div class="maintenance-status-pill">
-        <span class="maintenance-dot" aria-hidden="true"></span>
-        <span>Bakım modu aktif · Lütfen daha sonra tekrar kontrol edin</span>
-      </div>
+      <p class="maintenance-desc">Sistemimiz şu anda bakımdadır. Kısa süre sonra yeniden açılacaktır.</p>
+      <div id="maint-hours" class="maintenance-hours">Bakım Saati: 15.30 - 20.00</div>
     </div>
   </div>
 
