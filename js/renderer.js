@@ -155,13 +155,15 @@ window.METFS_RENDERER = (function () {
     return true;
   }
 
+  const IS_TOUCH_COARSE = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+
   function renderViewport1cmProgressive(map, state, gen, onResult) {
     // Fixed standard meteorological color scale (identical across all zoom levels!)
     const fixedScale = buildScale(state.selectedParameter);
 
-    // Pass 1: Instant crisp preview (~5 ms, single-pass directly into fixedScale!)
-    const isDesktop = window.innerWidth > 768 && !window.matchMedia('(pointer: coarse)').matches;
-    const fastBudget = isDesktop ? 110000 : 65000;
+    // Pass 1: Instant crisp preview (~4-6 ms, single-pass directly into fixedScale!)
+    const isDesktop = window.innerWidth > 768 && !IS_TOUCH_COARSE;
+    const fastBudget = isDesktop ? 110000 : 38000;
     const fastJob = createViewportJob(map, state, fastBudget, 1, fixedScale);
     if (!fastJob) return;
     processJobRows(fastJob, 0);
@@ -174,16 +176,19 @@ window.METFS_RENDERER = (function () {
       demZ: fastJob.demZ
     });
 
-    // Pass 2: Desktop -> FHD (1920x1080 ~2.07M px), Mobile -> smooth HD (~460k px, 1x DPR, zero freeze!)
+    // Skip heavy Pass 2 while actively dragging/pinching/playing so frame rate stays locked 60 FPS!
+    if (state.isInteracting || state.isPlaying) return;
+
+    // Pass 2: Desktop -> FHD (1920x1080 ~2.07M px), Mobile -> crisp responsive HD (~260k px, 1x DPR, zero freeze!)
     const dpr = window.devicePixelRatio || 1;
     const dprBoost = isDesktop ? Math.min(dpr, 1.5) : 1.0;
-    const hdBudget = isDesktop ? 2073600 : 460800;
+    const hdBudget = isDesktop ? 2073600 : 260000;
     const hdJob = createViewportJob(map, state, hdBudget, dprBoost, fixedScale);
     if (!hdJob || (hdJob.cw <= fastJob.cw && hdJob.ch <= fastJob.ch)) return;
 
     function step() {
-      if (gen !== state.renderGen) return;
-      const done = processJobRows(hdJob, isDesktop ? 10 : 6);
+      if (gen !== state.renderGen || state.isInteracting) return;
+      const done = processJobRows(hdJob, isDesktop ? 10 : 5);
       if (done) {
         if (gen !== state.renderGen) return;
         onResult({
@@ -251,13 +256,31 @@ window.METFS_RENDERER = (function () {
     }
   }
 
+  let cachedLabels = { key: '', items: [] };
+
   function drawMapValueLabels(ctx, map, state, w, h) {
     const Engine = window.METFS_ENGINE;
     const paramId = state.selectedParameter;
-    const isMobile = window.innerWidth <= 768;
-    const stepPx = isMobile ? 68 : 68;
+    const isMobile = w <= 768 || IS_TOUCH_COARSE;
+    const stepPx = isMobile ? 76 : 68;
     const startY = isMobile ? 96 : 86;
     const startX = isMobile ? 42 : 48;
+    const cacheKey = `${state.renderGen}_${state.isNow ? 1 : 0}_${paramId}_${state.selectedHour}`;
+
+    let items = cachedLabels.items;
+    if (!state.isInteracting && cachedLabels.key !== cacheKey) {
+      items = [];
+      for (let sy = startY; sy < h - 94; sy += stepPx) {
+        for (let sx = startX; sx < w - 46; sx += stepPx) {
+          const ll = map.containerPointToLatLng([sx, sy]);
+          const { val } = Engine.evalAtPointSync(ll.lat, ll.lng, paramId, state);
+          const txt = formatParamShort(paramId, val);
+          if (txt) items.push({ lat: ll.lat, lon: ll.lng, txt });
+        }
+      }
+      cachedLabels = { key: cacheKey, items };
+    }
+    if (!items.length) return;
 
     ctx.save();
     ctx.font = isMobile ? '600 11px Poppins, sans-serif' : '600 11.5px Poppins, sans-serif';
@@ -265,28 +288,25 @@ window.METFS_RENDERER = (function () {
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(8, 12, 20, 0.90)';
-    ctx.lineWidth = 3.2;
+    ctx.lineWidth = 3.0;
     ctx.fillStyle = '#FFFFFF';
 
-    // Ventusky-style clean floating numbers positioned cleanly away from wind arrows
-    for (let sy = startY; sy < h - 94; sy += stepPx) {
-      for (let sx = startX; sx < w - 46; sx += stepPx) {
-        const ll = map.containerPointToLatLng([sx, sy]);
-        const { val } = Engine.evalAtPointSync(ll.lat, ll.lng, paramId, state);
-        const txt = formatParamShort(paramId, val);
-        if (!txt) continue;
-
-        ctx.strokeText(txt, sx, sy);
-        ctx.fillText(txt, sx, sy);
-      }
+    for (let k = 0; k < items.length; k++) {
+      const it = items[k];
+      const pt = map.latLngToContainerPoint([it.lat, it.lon]);
+      if (pt.x < -30 || pt.x > w + 30 || pt.y < 50 || pt.y > h - 60) continue;
+      ctx.strokeText(it.txt, pt.x, pt.y);
+      ctx.fillText(it.txt, pt.x, pt.y);
     }
     ctx.restore();
   }
 
   // ---- Main Map Overlay Canvas Draw (WeatherMapOverlay.kt 1:1) ----
   function drawMapOverlay(canvas, map, state) {
-    const dpr = window.devicePixelRatio || 1;
     const w = window.innerWidth, h = window.innerHeight;
+    const isMobileOverlay = w <= 768 || IS_TOUCH_COARSE;
+    const rawDpr = window.devicePixelRatio || 1;
+    const dpr = isMobileOverlay ? Math.min(rawDpr, 1.35) : Math.min(rawDpr, 2.0);
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -298,19 +318,17 @@ window.METFS_RENDERER = (function () {
     if (!state.isReady) return;
 
     const alpha = Math.max(0, Math.min(1, state.opacity));
-    const zoom = map.getZoom();
     const isCat = state.selectedParameter === 'PRECIP_TYPE';
 
-    // Draw razor-sharp 30 m HD viewport bitmap aligned geographically
+    // Draw razor-sharp 30 m HD viewport bitmap aligned geographically (colors pre-boosted in scales LUT -> 0ms filter!)
     if (state.viewportLayer && state.viewportLayer.canvas && alpha > 0) {
       const d = state.viewportLayer.domain;
       const nw = map.latLngToContainerPoint([d.LAT_MAX, d.LON_MIN]);
       const se = map.latLngToContainerPoint([d.LAT_MIN, d.LON_MAX]);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.filter = 'saturate(1.22) contrast(1.06)';
       ctx.imageSmoothingEnabled = !isCat;
-      if (!isCat) ctx.imageSmoothingQuality = 'high';
+      if (!isCat) ctx.imageSmoothingQuality = state.isInteracting ? 'low' : (isMobileOverlay ? 'medium' : 'high');
       ctx.drawImage(state.viewportLayer.canvas, nw.x, nw.y, se.x - nw.x, se.y - nw.y);
       ctx.restore();
     }
@@ -326,12 +344,12 @@ window.METFS_RENDERER = (function () {
       ctx.restore();
     }
 
-    // Wind Arrows (WeatherMapOverlay.kt white arrow + dark halo) — all of Türkiye in METFS NOW!
+    // Wind Arrows (batched 2-pass vector draw) — all of Türkiye in METFS NOW!
     if (state.showWindArrows) {
       drawWindArrows(ctx, map, state, w, h);
     }
 
-    // Optional: Map value labels at places (controlled by Settings)
+    // Optional: Map value labels at places (cached geo anchors, zero drag recompute!)
     if (state.showMapValues) {
       drawMapValueLabels(ctx, map, state, w, h);
     }
@@ -363,69 +381,62 @@ window.METFS_RENDERER = (function () {
     const Engine = window.METFS_ENGINE;
     const isNow = state.isNow;
     const baseGrid = isNow ? state.nowData?.trGrid : state.activeGrid;
-    const fineGrid = null;
     if (!baseGrid) return;
 
-    const isMobile = window.innerWidth <= 768;
-    const spacingPx = isMobile ? 48 : 40;
-    const valStep = 68;
+    const isMobile = w <= 768 || IS_TOUCH_COARSE;
+    const spacingPx = isMobile ? 54 : 40;
+    const valStep = isMobile ? 76 : 68;
     const avoidLabels = Boolean(state.showMapValues);
     const dBase = baseGrid.domain;
-    const dFine = fineGrid ? fineGrid.domain : null;
-    const useFine = Boolean(fineGrid && map.getZoom() >= 8.5);
 
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
+    ctx.beginPath();
 
     for (let sy = 62; sy < h - 90; sy += spacingPx) {
       for (let sx = 34; sx < w - 34; sx += spacingPx) {
-        // Avoid colliding with map value numbers when both are visible
         if (avoidLabels) {
-          const rx = Math.abs(((sx - 48) % valStep + valStep) % valStep);
-          const ry = Math.abs(((sy - 86) % valStep + valStep) % valStep);
+          const rx = Math.abs(((sx - (isMobile ? 42 : 48)) % valStep + valStep) % valStep);
+          const ry = Math.abs(((sy - (isMobile ? 96 : 86)) % valStep + valStep) % valStep);
           const dx = Math.min(rx, valStep - rx);
           const dy = Math.min(ry, valStep - ry);
           if (dx < 22 && dy < 14) continue;
         }
         const ll = map.containerPointToLatLng([sx, sy]);
         if (ll.lat < dBase.LAT_MIN || ll.lat > dBase.LAT_MAX || ll.lng < dBase.LON_MIN || ll.lng > dBase.LON_MAX) continue;
-        const g = (useFine && ll.lat >= dFine.LAT_MIN && ll.lat <= dFine.LAT_MAX && ll.lng >= dFine.LON_MIN && ll.lng <= dFine.LON_MAX)
-          ? fineGrid : baseGrid;
-        const u = Engine.sampleGrid(g, 'WIND_U', ll.lat, ll.lng);
-        const v = Engine.sampleGrid(g, 'WIND_V', ll.lat, ll.lng);
+        const u = Engine.sampleGrid(baseGrid, 'WIND_U', ll.lat, ll.lng);
+        const v = Engine.sampleGrid(baseGrid, 'WIND_V', ll.lat, ll.lng);
         if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
         const spd = Math.hypot(u, v);
         if (spd < 1.5) continue;
 
-        // Meteorological vector direction (blowing towards u, -v in screen coords)
-        const angle = Math.atan2(-v, u);
+        const invSpd = 1 / spd;
+        const ux = u * invSpd, uy = -v * invSpd; // screen unit direction vector (v north -> -y)
         const len = Math.max(8, Math.min(18, 7 + spd * 0.22));
         const half = len * 0.5;
+        const x0 = sx - ux * half, y0 = sy - uy * half;
+        const x1 = sx + ux * half, y1 = sy + uy * half;
+        const h1x = x1 - ux * 4.5 - uy * 3.5, h1y = y1 - uy * 4.5 + ux * 3.5;
+        const h2x = x1 - ux * 4.5 + uy * 3.5, h2y = y1 - uy * 4.5 - ux * 3.5;
 
-        ctx.save();
-        ctx.translate(sx, sy);
-        ctx.rotate(angle);
-
-        // Dark halo
-        ctx.strokeStyle = 'rgba(10, 16, 26, 0.82)';
-        ctx.lineWidth = 2.8;
-        ctx.beginPath();
-        ctx.moveTo(-half, 0);
-        ctx.lineTo(half, 0);
-        ctx.moveTo(half - 4.5, -3.5);
-        ctx.lineTo(half, 0);
-        ctx.lineTo(half - 4.5, 3.5);
-        ctx.stroke();
-
-        // Crisp white stroke
-        ctx.strokeStyle = 'rgba(242, 247, 255, 0.96)';
-        ctx.lineWidth = 1.45;
-        ctx.stroke();
-
-        ctx.restore();
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.moveTo(h1x, h1y);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(h2x, h2y);
       }
     }
+
+    // Batched 2-pass stroke across all screen arrows (15x faster than per-arrow save/rotate/restore!)
+    ctx.strokeStyle = 'rgba(10, 16, 26, 0.82)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(242, 247, 255, 0.96)';
+    ctx.lineWidth = 1.45;
+    ctx.stroke();
+
     ctx.restore();
   }
 

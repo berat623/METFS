@@ -11,6 +11,7 @@
   const state = {
     isNow: true, // AŞAMA 4: Uygulama doğrudan METFS NOW ile açılır
     isReady: false,
+    isInteracting: false,
     isLoading: true,
     progress: 0.1,
     errorMessage: null,
@@ -107,6 +108,8 @@
   const btnPlay = document.getElementById('btn-play');
   const btnPlayIcon = document.getElementById('btn-play-icon');
 
+  const isTouchPrimary = window.matchMedia('(hover: none)').matches || window.matchMedia('(pointer: coarse)').matches;
+
   // ---- Initialize Leaflet Map (MainScreen.kt settings, zoom up to 1 cm scale) ----
   const map = L.map('map-root', {
     center: [Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON],
@@ -115,6 +118,7 @@
     maxZoom: 20,
     zoomControl: false,
     attributionControl: false,
+    fadeAnimation: !isTouchPrimary,
     maxBounds: [[34.5, 24.5], [44.0, 46.0]],
     maxBoundsViscosity: 0.85
   });
@@ -122,7 +126,9 @@
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxNativeZoom: 18,
     maxZoom: 20,
-    keepBuffer: 4
+    keepBuffer: isTouchPrimary ? 1 : 3,
+    updateWhenIdle: isTouchPrimary,
+    updateWhenZooming: !isTouchPrimary
   }).addTo(map);
 
   let redrawQueued = false;
@@ -143,19 +149,24 @@
     }, delayMs);
   }
 
+  map.on('movestart zoomstart', () => {
+    state.isInteracting = true;
+    state.renderGen++;
+  });
   map.on('move zoom', () => {
     // Cancel any in-flight heavy HD render immediately while user pans/zooms
     state.renderGen++;
     scheduleRedraw();
   });
-  map.on('moveend zoomend', () => scheduleViewportRefresh(70));
+  map.on('moveend zoomend', () => {
+    state.isInteracting = false;
+    scheduleViewportRefresh(isTouchPrimary ? 120 : 65);
+  });
   window.addEventListener('resize', () => {
     scheduleRedraw();
     updateChipArrows();
     scheduleViewportRefresh(140);
   });
-
-  const isTouchPrimary = window.matchMedia('(hover: none)').matches || window.matchMedia('(pointer: coarse)').matches;
 
   map.on('click', async e => {
     if (!state.isReady) return;
@@ -391,16 +402,23 @@
     if (showOverlay) setLoading(true, 0.12);
     state.nowRefreshing = true;
     try {
+      const bounds = map.getBounds();
       const [nowRes] = await Promise.all([
         Engine.loadNowData(
-          p => { if (showOverlay) setLoading(true, p * 0.85); },
+          p => { if (showOverlay) setLoading(true, p * 0.88); },
           () => {
             if (state.isReady && state.isNow && ['RADAR', 'PRECIP_TYPE', 'PRECIPITATION', 'LIGHTNING'].includes(state.selectedParameter)) {
               rebuildActiveBitmaps();
             }
+          },
+          bounds,
+          () => {
+            if (state.isReady && state.isNow && !state.isInteracting) {
+              rebuildActiveBitmaps();
+            }
           }
         ),
-        Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).catch(() => {})
+        Engine.prefetchDemForBounds(bounds, map.getZoom()).catch(() => {})
       ]);
       if (showOverlay) setLoading(true, 1.0);
       state.nowData = nowRes;
@@ -449,6 +467,8 @@
       }, state.nowData);
       state.forecastData = fc;
       state.selectedHour = fc.nowRefHour;
+      const r0 = fc.nowRefHour;
+      Engine.prewarmForecastHours(fc, [r0, r0 + 1, r0 + 2, r0 + 3, r0 + 6]);
       if (!state.isReady) showChrome();
       if (!state.isNow) setLoading(false);
       syncModeUI();
@@ -478,8 +498,11 @@
     syncModeUI();
 
     if (!state.isNow) {
-      // Focus Kocaeli/Marmara domain for METFS 1 CM
-      map.flyTo([Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON], 9.2, { duration: 0.6 });
+      // Focus Kocaeli/Marmara domain for METFS 1 CM only if far away or zoomed far out
+      const c = map.getCenter(), z = map.getZoom();
+      if (Math.abs(c.lat - Engine.KOCAELI.CENTER_LAT) > 0.35 || Math.abs(c.lng - Engine.KOCAELI.CENTER_LON) > 0.45 || z < 8.0 || z > 12.2) {
+        map.flyTo([Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON], 9.2, { duration: isTouchPrimary ? 0.25 : 0.4 });
+      }
       if (!state.forecastData) {
         await loadForecast(true);
       } else {
@@ -1144,15 +1167,6 @@
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Maintenance gate: halt background network loading and keep overlay locked & unclosable
-  if (document.getElementById('maintenance-screen')) {
-    if (loadingOverlay) loadingOverlay.classList.add('hidden');
-    window.addEventListener('keydown', e => {
-      if (e.key === 'Escape') e.preventDefault();
-    }, true);
-    return;
-  }
-
   // Auto-refresh METFS NOW every 5 minutes when tab is visible + immediate check on tab focus
   setInterval(() => {
     if (!document.hidden && state.isNow && !state.nowRefreshing) loadNow(false);
@@ -1164,8 +1178,9 @@
     }
   });
 
-  // ---- Boot Sequence (AŞAMA 4: Start in METFS NOW, preload METFS 1 KM in background) ----
+  // ---- Parallel Upfront Boot Sequence: Start BOTH METFS NOW + METFS 1 CM preload immediately at t=0! ----
+  Engine.preloadForecastCache().catch(() => {});
   loadNow(true).then(() => {
-    setTimeout(() => loadForecast(false), 1200);
+    setTimeout(() => loadForecast(false), 32);
   });
 })();

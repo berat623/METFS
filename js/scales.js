@@ -84,6 +84,19 @@ window.METFS_SCALES = (function () {
     return `rgba(${c[0]},${c[1]},${c[2]},${(c[3] / 255).toFixed(3)})`;
   }
 
+  function boostRgb(r, g, b) {
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    const sat = 1.22, con = 1.06;
+    const sr = lum + (r - lum) * sat;
+    const sg = lum + (g - lum) * sat;
+    const sb = lum + (b - lum) * sat;
+    return [
+      Math.max(0, Math.min(255, Math.round((sr - 127.5) * con + 127.5))),
+      Math.max(0, Math.min(255, Math.round((sg - 127.5) * con + 127.5))),
+      Math.max(0, Math.min(255, Math.round((sb - 127.5) * con + 127.5)))
+    ];
+  }
+
   function buildLut(stops) {
     const lut = new Uint8Array(256 * 4);
     const segs = stops.length - 1;
@@ -132,6 +145,20 @@ window.METFS_SCALES = (function () {
 
   function makeSpec(opts) {
     const spec = Object.assign({ categories: [], logScale: false, tickLabels: null }, opts);
+    // Pre-bake saturate(1.22) contrast(1.06) once into LUT/catMap so drawMapOverlay never runs a per-frame CPU filter
+    if (spec.lut) {
+      for (let i = 0; i < spec.lut.length; i += 4) {
+        const [br, bg, bB] = boostRgb(spec.lut[i], spec.lut[i + 1], spec.lut[i + 2]);
+        spec.lut[i] = br; spec.lut[i + 1] = bg; spec.lut[i + 2] = bB;
+      }
+    }
+    if (spec.catMap) {
+      spec.catMap = spec.catMap.map(col => {
+        if (!col) return null;
+        const [br, bg, bB] = boostRgb(col[0], col[1], col[2]);
+        return [br, bg, bB, col[3]];
+      });
+    }
     spec.colorAt = function (v, outRgba, offset) {
       if (spec.parameter === 'PRECIP_TYPE') {
         const c = Math.max(0, Math.min(8, Math.round(v || 0)));
@@ -193,8 +220,17 @@ window.METFS_SCALES = (function () {
     return makeSpec({ parameter: paramId, minVal: lo, maxVal: hi, unit: '°C', ticks, gradientColors: stops, lut: buildLut(stops) });
   }
 
+  const scaleCache = new Map();
+
   // Fixed meteorological standard scales (never shift or rescale on zoom/pan!)
   function build(paramId) {
+    if (scaleCache.has(paramId)) return scaleCache.get(paramId);
+    const spec = buildUncached(paramId);
+    scaleCache.set(paramId, spec);
+    return spec;
+  }
+
+  function buildUncached(paramId) {
     switch (paramId) {
       case 'TEMPERATURE':
       case 'FEELS_LIKE':
