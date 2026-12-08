@@ -490,42 +490,46 @@ window.METFS_RENDERER = (function () {
       : pt.visibilityM >= 1000 ? `${(pt.visibilityM / 1000).toFixed(1)} km`
       : `${Math.round(pt.visibilityM / 10) * 10} m`;
 
-    const showSnow = state.selectedParameter === 'SNOW_1H' || state.selectedParameter === 'SNOW_ACCUM' || pt.snow1hCm >= 0.05 || pt.snowAccumCm >= 0.1;
-    const coreParams = ['LIGHTNING', 'FOG', 'RADAR', 'SAT_IR', 'SAT_VIS'];
-    const showCore = coreParams.includes(state.selectedParameter) || pt.lightningFlKm2H >= 0.01 || pt.visibilityM < 5000 || pt.radarDbz >= 5;
-
     let extraHtml = '';
-    if (showSnow) {
-      extraHtml += `<div class="metric-row cols-2">${metric('Kar Yağışı', `${pt.snow1hCm.toFixed(1)} cm/s`)}${metric('Kar Birikimi', `${pt.snowAccumCm.toFixed(1)} cm`)}</div>`;
-    }
-    if (showCore) {
-      extraHtml += `<div class="metric-row cols-3">
-        ${metric('Gökgürültüsü', pt.lightningFlKm2H < 0.01 ? 'Yok' : `${pt.lightningFlKm2H.toFixed(2)} fl/km²/s`)}
-        ${metric('Görüş', visText)}
-        ${metric('Radar', pt.radarDbz < 5 ? '—' : `${Math.round(pt.radarDbz)} dBZ`)}
-      </div>`;
-    }
-
     if (state.isNow) {
+      const showSnowRate = state.selectedParameter === 'SNOW_RATE' || pt.snow1hCm >= 0.05;
+      const showRadar = state.selectedParameter === 'RADAR' || pt.radarDbz >= 5;
+      if (showSnowRate || showRadar) {
+        const items = [];
+        if (showSnowRate) items.push(metric('Kar Yoğunluğu', `${pt.snow1hCm.toFixed(1)} cm/sa`));
+        if (showRadar) items.push(metric('Radar', pt.radarDbz < 5 ? '—' : `${Math.round(pt.radarDbz)} dBZ`));
+        extraHtml += `<div class="metric-row cols-${items.length}">${items.join('')}</div>`;
+      }
       const cbText = (pt.cloudBaseM == null || Number.isNaN(pt.cloudBaseM) || pt.cloudBaseM < 0) ? 'Bulut yok' : `${Math.round(pt.cloudBaseM / 10) * 10} m`;
       const pTxt = Number.isFinite(pt.sfcPressureHpa) ? `${pt.sfcPressureHpa.toFixed(1)} hPa` : (Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—');
       extraHtml += `
-        <div class="metric-row cols-3">
+        <div class="metric-row">
           ${metric('Islak Term.', `${pt.wetBulbC.toFixed(1)}°C`)}
           ${metric('Basınç (1 cm)', pTxt)}
+          ${metric('DSB Basınç', Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—')}
           ${metric('Hamle', `${Math.round(pt.windGustKmh)} km/h`)}
         </div>
-        <div class="metric-row cols-3">
+        <div class="metric-row">
           ${metric('Bulut tabanı', cbText)}
-          ${metric('Buzlanma', Number.isFinite(pt.icingPct) ? `%${Math.round(pt.icingPct)}` : '—')}
           ${metric('Donma sev.', Number.isFinite(pt.freezingLevelM) ? `${Math.round(pt.freezingLevelM / 50) * 50} m` : '—')}
-        </div>
-        <div class="metric-row cols-3">
           ${metric('Yağış 1 sa', `${(pt.rain1h || 0).toFixed(1)} mm`)}
           ${metric('Yağış 24 sa', `${(pt.rain24h || 0).toFixed(1)} mm`)}
-          ${metric('DSB Basınç', Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—')}
         </div>
       `;
+    } else {
+      const showSnow = state.selectedParameter === 'SNOW_1H' || state.selectedParameter === 'SNOW_ACCUM' || pt.snow1hCm >= 0.05 || pt.snowAccumCm >= 0.1;
+      const coreParams = ['LIGHTNING', 'FOG', 'RADAR', 'SAT_IR', 'SAT_VIS'];
+      const showCore = coreParams.includes(state.selectedParameter) || pt.lightningFlKm2H >= 0.01 || pt.visibilityM < 5000 || pt.radarDbz >= 5;
+      if (showSnow) {
+        extraHtml += `<div class="metric-row cols-2">${metric('Kar Yağışı', `${pt.snow1hCm.toFixed(1)} cm/s`)}${metric('Kar Birikimi', `${pt.snowAccumCm.toFixed(1)} cm`)}</div>`;
+      }
+      if (showCore) {
+        extraHtml += `<div class="metric-row cols-3">
+          ${metric('Gökgürültüsü', pt.lightningFlKm2H < 0.01 ? 'Yok' : `${pt.lightningFlKm2H.toFixed(2)} fl/km²/s`)}
+          ${metric('Görüş', visText)}
+          ${metric('Radar', pt.radarDbz < 5 ? '—' : `${Math.round(pt.radarDbz)} dBZ`)}
+        </div>`;
+      }
     }
 
     extraHtml += `
@@ -562,7 +566,7 @@ window.METFS_RENDERER = (function () {
       <div class="metric-row">
         ${metric('Bulut', `${Math.round(pt.cloudPct)}%`)}
         ${metric('Rüzgar', `${pt.windSpeedKmh.toFixed(1)} km/h ${compassTr(pt.windDirDeg)}`)}
-        ${metric('Yağış', `${pt.precipMmH.toFixed(1)} mm/s`)}
+        ${state.isNow ? metric('Görüş', visText) : metric('Yağış', `${pt.precipMmH.toFixed(1)} mm/s`)}
         ${metric('Tip', PrecipTypeCode.labelTr(pt.precipTypeCode))}
       </div>
       ${extraHtml}

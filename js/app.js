@@ -407,7 +407,7 @@
         Engine.loadNowData(
           p => { if (showOverlay) setLoading(true, p * 0.88); },
           () => {
-            if (state.isReady && state.isNow && ['RADAR', 'PRECIP_TYPE', 'PRECIPITATION', 'LIGHTNING'].includes(state.selectedParameter)) {
+            if (state.isReady && state.isNow && ['RADAR', 'PRECIP_TYPE', 'SNOW_RATE'].includes(state.selectedParameter)) {
               rebuildActiveBitmaps();
             }
           },
