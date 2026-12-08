@@ -1017,6 +1017,7 @@ window.METFS_ENGINE = (function () {
       const bx0 = Math.floor(a.lo / cellDeg), by0 = Math.floor(a.la / cellDeg);
       let elW = 0, elSum = 0, minEl = a.el;
       tVals.length = 0; depVals.length = 0; pVals.length = 0; wVals.length = 0;
+      const tWmo = [], depWmo = [], pWmo = [], wWmo = [];
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
           const arr = buckets.get(`${bx0 + dx},${by0 + dy}`);
@@ -1033,10 +1034,24 @@ window.METFS_ENGINE = (function () {
               if (d2 <= 0.20 * 0.20 && b.el < minEl) minEl = b.el;
             }
             const dz = b.el - a.el;
-            tVals.push(b.t - gTL * dz);
-            if (b.hasHum) depVals.push(b.dep - gDepL * dz);
-            if (b.validP) pVals.push(b.pCol);
-            if (b.hasW) wVals.push(b.w);
+            if (b.hasT) {
+              const tv = b.t - gTL * dz;
+              tVals.push(tv);
+              if (!b.isPws) tWmo.push(tv);
+            }
+            if (b.hasHum) {
+              const dv = b.dep - gDepL * dz;
+              depVals.push(dv);
+              if (!b.isPws) depWmo.push(dv);
+            }
+            if (b.validP) {
+              pVals.push(b.pCol);
+              if (!b.isPws) pWmo.push(b.pCol);
+            }
+            if (b.hasW) {
+              wVals.push(b.w);
+              if (!b.isPws) wWmo.push(b.w);
+            }
           }
         }
       }
@@ -1045,26 +1060,49 @@ window.METFS_ENGINE = (function () {
       a.coast = a.demDsea != null
         ? (Math.exp(-a.demDsea / 5.5) * Math.exp(-a.el / 180))
         : (Math.exp(-a.el / 120) * Math.exp(-minEl / 40));
-      a.bwT = 1; a.bwDep = 1; a.bwP = 1; a.bwW = 1;
-      if (tVals.length >= 3) {
-        tVals.sort((x, y) => x - y);
-        const r = Math.abs(a.t - tVals[tVals.length >> 1]);
-        a.bwT = r <= 2.2 ? 1 : (r > 7.5 ? 0 : (2.2 / r) * (2.2 / r));
+
+      // Bayesian network reliability weights (WMO MGM/METAR = 1.0; PWS WeatherXM/Netatmo/Davis/Ecowitt/Ambient calibrated & bounded)
+      const pwsT = a.isPws ? 0.45 : 1.0;
+      const pwsD = a.isPws ? 0.45 : 1.0;
+      const pwsP = a.isPws ? 0.40 : 1.0;
+      const pwsW = a.isPws ? 0.28 : 1.0;
+
+      a.bwT = a.hasT ? pwsT : 0;
+      a.bwDep = a.hasHum ? pwsD : 0;
+      a.bwP = a.validP ? pwsP : 0;
+      a.bwW = a.hasW ? pwsW : 0;
+
+      const tRef = tWmo.length >= 3 ? tWmo : tVals;
+      if (a.hasT && tRef.length >= 3) {
+        tRef.sort((x, y) => x - y);
+        const r = Math.abs(a.t - tRef[tRef.length >> 1]);
+        const cut = a.isPws ? 3.5 : 7.5;
+        const tol = a.isPws ? 1.5 : 2.2;
+        a.bwT = pwsT * (r <= tol ? 1 : (r > cut ? 0 : (tol / r) * (tol / r)));
       }
-      if (a.hasHum && depVals.length >= 3) {
-        depVals.sort((x, y) => x - y);
-        const r = Math.abs(a.dep - depVals[depVals.length >> 1]);
-        a.bwDep = r <= 3.0 ? 1 : (r > 9.5 ? 0 : (3.0 / r) * (3.0 / r));
+      const dRef = depWmo.length >= 3 ? depWmo : depVals;
+      if (a.hasHum && dRef.length >= 3) {
+        dRef.sort((x, y) => x - y);
+        const r = Math.abs(a.dep - dRef[dRef.length >> 1]);
+        const cut = a.isPws ? 5.0 : 9.5;
+        const tol = a.isPws ? 2.0 : 3.0;
+        a.bwDep = pwsD * (r <= tol ? 1 : (r > cut ? 0 : (tol / r) * (tol / r)));
       }
-      if (a.validP && pVals.length >= 3) {
-        pVals.sort((x, y) => x - y);
-        const r = Math.abs(a.pCol - pVals[pVals.length >> 1]);
-        a.bwP = r <= 1.8 ? 1 : (r > 5.5 ? 0 : (1.8 / r) * (1.8 / r));
+      const pRef = pWmo.length >= 3 ? pWmo : pVals;
+      if (a.validP && pRef.length >= 3) {
+        pRef.sort((x, y) => x - y);
+        const r = Math.abs(a.pCol - pRef[pRef.length >> 1]);
+        const cut = a.isPws ? 3.0 : 5.5;
+        const tol = a.isPws ? 1.2 : 1.8;
+        a.bwP = pwsP * (r <= tol ? 1 : (r > cut ? 0 : (tol / r) * (tol / r)));
       }
-      if (a.hasW && wVals.length >= 3) {
-        wVals.sort((x, y) => x - y);
-        const r = Math.abs(a.w - wVals[wVals.length >> 1]);
-        a.bwW = r <= 14 ? 1 : (r > 42 ? 0.05 : (14 / r) * (14 / r));
+      const wRef = wWmo.length >= 3 ? wWmo : wVals;
+      if (a.hasW && wRef.length >= 3) {
+        wRef.sort((x, y) => x - y);
+        const r = Math.abs(a.w - wRef[wRef.length >> 1]);
+        const cut = a.isPws ? 28 : 42;
+        const tol = a.isPws ? 10 : 14;
+        a.bwW = pwsW * (r <= tol ? 1 : (r > cut ? 0.02 : (tol / r) * (tol / r)));
       }
     }
   }
@@ -1191,18 +1229,22 @@ window.METFS_ENGINE = (function () {
       const name = o.n || '';
       const el = o.el || 0;
       const isMetar = o.s === 'METAR';
+      const isPws = o.s !== 'MGM' && o.s !== 'METAR';
+      const hasT = o.t != null && Number.isFinite(o.t);
+      const tBase = hasT ? o.t : 10;
       // Strict humidity mask: NEVER fabricate rh=65% on stations lacking hygrometers!
-      const rawRhValid = o.rh != null && o.rh >= 1 && o.rh <= 100 && !(o.rh <= 4 && el < 1400 && o.t < 22);
-      const hasHum = rawRhValid || (o.td != null && Number.isFinite(o.td));
-      const rh = rawRhValid ? o.rh : (o.td != null ? calcRh(o.t, o.td) : 70);
-      const td = o.td != null ? o.td : (rawRhValid ? calcDewpoint(o.t, o.rh) : (o.t - 4));
-      const dep = Math.max(0, o.t - td);
+      const rawRhValid = hasT && o.rh != null && o.rh >= 1 && o.rh <= 100 && !(o.rh <= 4 && el < 1400 && tBase < 22);
+      const hasHum = hasT && (rawRhValid || (o.td != null && Number.isFinite(o.td)));
+      const rh = rawRhValid ? o.rh : (hasT && o.td != null ? calcRh(tBase, o.td) : 70);
+      const td = (hasT && o.td != null) ? o.td : (rawRhValid ? calcDewpoint(tBase, o.rh) : (tBase - 4));
+      const dep = Math.max(0, tBase - td);
       const hasW = o.w != null && Number.isFinite(o.w);
       const w = hasW ? Math.max(0, o.w) : 0;
       const wd = o.wd != null ? o.wd : 45;
       const rad = (wd * Math.PI) / 180;
       const p1 = o.p1 || (o.p10 ? o.p10 * 4 : 0);
-      const p24 = o.p24 || p1;
+      const hasP24 = o.p24 != null && Number.isFinite(o.p24);
+      const p24 = hasP24 ? Math.max(0, o.p24) : 0;
       const wx = (o.wx || '').toUpperCase().trim();
       const wxToks = wx ? wx.split(/\s+/) : [];
       const wxHeavy = wxToks.some(tk =>
@@ -1222,6 +1264,7 @@ window.METFS_ENGINE = (function () {
         liveP = wxHeavy ? 1.4 : (wxLight ? 0.35 : 0);
       }
       // Prefer real MGM kapalilik cloud cover when available
+      const hasCld = o.cld != null || Boolean(wx) || !isPws;
       let cloud = o.cld != null ? Math.max(0, Math.min(100, o.cld)) : 30;
       if (o.cld == null) {
         if (wx.includes('CB') || wxHeavy || wxLight || p1 > 0.1) cloud = 92;
@@ -1231,7 +1274,7 @@ window.METFS_ENGINE = (function () {
       }
       const hasTS = wxToks.some(tk => tk.includes('TS') || tk === 'G' || tk === 'GSY' || tk === 'KGSY') ? 1 : 0;
 
-      // Uniform live-troposphere hypsometric pressure from TRUE aktuelBasinc (or inverted METAR QNH)
+      // Uniform live-troposphere hypsometric pressure from TRUE aktuelBasinc / station pressure (or inverted METAR QNH)
       let pCol = NaN, validP = false;
       if (o.pa != null && o.pa >= 550 && o.pa <= 1065) {
         const c = o.pa * Math.pow(Math.max(0.1, 1 - (0.0065 * el) / pT0ColK), -5.25588);
@@ -1245,15 +1288,15 @@ window.METFS_ENGINE = (function () {
       }
 
       // Apply learned Kalman/MOS station micro-siting bias corrections when available (from data/station_bias.json)
-      const tCorr = o.t - (o.bt || 0);
-      const depCorr = Math.max(0, dep - (o.bd || 0));
-      const tdCorr = tCorr - depCorr;
+      const tCorr = hasT ? (tBase - (o.bt || 0)) : NaN;
+      const depCorr = hasHum ? Math.max(0, dep - (o.bd || 0)) : NaN;
+      const tdCorr = (hasT && hasHum) ? (tCorr - depCorr) : NaN;
       const pColCorr = validP ? (pCol - (o.bp || 0)) : NaN;
       const wLogCorr = hasW ? Math.max(0, Math.log1p(w) - (o.bw || 0)) : 0;
       const wCorr = hasW ? Math.expm1(wLogCorr) : 0;
 
       return {
-        la: o.la, lo: o.lo, el,
+        la: o.la, lo: o.lo, el, isPws, hasT, hasCld, hasP24,
         t: tCorr, td: tdCorr, dep: depCorr, hasHum,
         w: wCorr, hasW, wLog: wLogCorr,
         u: -wCorr * Math.sin(rad),
@@ -1263,6 +1306,7 @@ window.METFS_ENGINE = (function () {
         sn: o.sn || 0,
         sst: o.sst,
         vis: o.vis != null ? o.vis : (hasHum && rh > 95 ? 1800 : 20000),
+        hasVis: o.vis != null || !isPws,
         cloud, hasTS,
         mar: ((o.dsea != null && o.dsea <= 0.6 && el <= 60) || (MARINE_STATION_RE.test(name) && el <= 120)) ? 1 : 0,
         forst: FOREST_STATION_RE.test(name) ? 1 : 0,
@@ -1270,7 +1314,7 @@ window.METFS_ENGINE = (function () {
         peak: ((o.tpi != null && o.tpi >= 110) || PEAK_STATION_RE.test(name)) ? 1 : 0,
         demTpi: o.tpi != null ? o.tpi : null,
         demDsea: o.dsea != null ? o.dsea : null,
-        tpi: 0, coast: 0, bwT: 1, bwDep: 1, bwP: 1, bwW: 1
+        tpi: 0, coast: 0, bwT: hasT ? 1 : 0, bwDep: hasHum ? 1 : 0, bwP: validP ? 1 : 0, bwW: hasW ? 1 : 0
       };
     });
 
@@ -1376,7 +1420,7 @@ window.METFS_ENGINE = (function () {
           + (regDepArr[lIdx + lnx] * (1 - ltx) + regDepArr[lIdx + lnx + 1] * ltx) * lty;
 
         let wSum = 0, elSum = 0, minElNb = 9999;
-        let p1Sum = 0, p24Sum = 0, visSum = 0, cldSum = 0, tsSum = 0;
+        let p1Sum = 0, p24W = 0, p24Sum = 0, visW = 0, visSum = 0, cldW = 0, cldSum = 0, tsSum = 0;
         let liveW = 0, liveSum = 0;
         let snW = 0, snSum = 0, snElevSum = 0, dryMaxEl = -500;
         let sstW = 0, sstSum = 0;
@@ -1396,9 +1440,14 @@ window.METFS_ENGINE = (function () {
               wSum += wgt;
               elSum += o.el * wgt;
               if (d2 <= 0.20 * 0.20 && o.el < minElNb) minElNb = o.el;
-              p1Sum += o.p1 * wgt; p24Sum += o.p24 * wgt;
-              visSum += o.vis * wgt;
-              cldSum += o.cloud * wgt; tsSum += o.hasTS * wgt;
+              p1Sum += o.p1 * wgt;
+              if (o.hasP24) {
+                const pw = wgt * (o.isPws ? 0.45 : 1.0);
+                p24W += pw; p24Sum += o.p24 * pw;
+              }
+              if (o.hasVis) { visW += wgt; visSum += o.vis * wgt; }
+              if (o.hasCld) { cldW += wgt; cldSum += o.cloud * wgt; }
+              tsSum += o.hasTS * wgt;
 
               if (nCnt < MAX_N) {
                 nbRef[nCnt] = o; nbD2[nCnt] = d2; nbDla[nCnt] = dLat; nbDlo[nCnt] = dLon;
@@ -1433,13 +1482,17 @@ window.METFS_ENGINE = (function () {
           let best = prepared[0], bd2 = Infinity;
           for (let k = 0; k < prepared.length; k++) {
             const o = prepared[k];
+            if (!o.hasT) continue;
             const d2 = (lat - o.la) ** 2 + ((lon - o.lo) * 0.76) ** 2;
             if (d2 < bd2) { bd2 = d2; best = o; }
           }
           wSum = 1; elSum = best.el; minElNb = best.el;
           nbRef[0] = best; nbD2[0] = 0; nbDla[0] = 0; nbDlo[0] = 0; nCnt = 1;
-          p1Sum = best.p1; p24Sum = best.p24;
-          visSum = best.vis; cldSum = best.cloud; tsSum = best.hasTS;
+          p1Sum = best.p1;
+          p24Sum = best.hasP24 ? best.p24 : 0; p24W = best.hasP24 ? 1 : 0;
+          visSum = best.vis; visW = 1;
+          cldSum = best.cloud; cldW = 1;
+          tsSum = best.hasTS;
         }
 
         const el = elSum / wSum;
@@ -1453,7 +1506,7 @@ window.METFS_ENGINE = (function () {
           const o = nbRef[k];
           const dz = o.el - el;
           nbDz[k] = dz;
-          if (o.bwT <= 0) continue;
+          if (!o.hasT || o.bwT <= 0) continue;
           const off = tCnt * 8;
           nbW0[tCnt] = (1 / (nbD2[k] + sT2)) * Math.exp(-Math.abs(dz) / 700) * o.bwT;
           nbX[off] = 1; nbX[off + 1] = nbDla[k]; nbX[off + 2] = nbDlo[k]; nbX[off + 3] = dz * 0.001;
@@ -1469,7 +1522,7 @@ window.METFS_ENGINE = (function () {
           let rW = 0, rS = 0, ti = 0;
           for (let k = 0; k < nCnt; k++) {
             const o = nbRef[k];
-            if (o.bwT <= 0) continue;
+            if (!o.hasT || o.bwT <= 0) continue;
             if (nbD2[k] <= 0.25 * 0.25) {
               const off = ti * 8;
               let fitY = 0;
@@ -1484,9 +1537,9 @@ window.METFS_ENGINE = (function () {
         } else if (tCnt > 0) {
           let sw = 0, sy = 0;
           for (let k = 0; k < tCnt; k++) { sw += nbW0[k]; sy += nbW0[k] * nbY[k]; }
-          tC = sw > 0 ? (sy / sw) : (nbRef[0].t + locTL * (el - nbRef[0].el));
+          tC = sw > 0 ? (sy / sw) : (nbRef[0].hasT ? nbRef[0].t + locTL * (el - nbRef[0].el) : 10);
         } else {
-          tC = nbRef[0].t + locTL * (el - nbRef[0].el);
+          tC = nbRef[0].hasT ? (nbRef[0].t + locTL * (el - nbRef[0].el)) : 10;
         }
 
         // 2. Strict Real-Humidity Buddy-QC PRISM-IRLS on Dewpoint Depression D = T - Td (Td=1.027 C, RH=6.42%!)
@@ -1573,14 +1626,14 @@ window.METFS_ENGINE = (function () {
         grid.LIVE_PRECIP[idx] = liveVal;
         grid.PRECIPITATION[idx] = liveVal;
         grid.RAIN_1H[idx] = p1Sum / wSum;
-        grid.RAIN_24H[idx] = p24Sum / wSum;
+        grid.RAIN_24H[idx] = p24W > 1e-6 ? (p24Sum / p24W) : 0;
         const snFade = snW > 0.005 ? (snW / (snW + 0.12)) : 0;
         grid.SNOW_DEPTH[idx] = snW > 0.005 ? ((snSum / snW) * snFade) : 0;
         grid.SNOW_W[idx] = snW > 0.005 ? snW : 0;
         grid.SNOW_ELEV[idx] = snW > 0.005 ? snElevSum : 0;
         grid.SNOW_DRY_ELEV[idx] = dryMaxEl;
-        grid.FOG[idx] = visSum / wSum;
-        grid.CLOUD_COVER[idx] = Math.min(100, Math.max(0, cldSum / wSum));
+        grid.FOG[idx] = visW > 1e-6 ? (visSum / visW) : 20000;
+        grid.CLOUD_COVER[idx] = cldW > 1e-6 ? Math.min(100, Math.max(0, cldSum / cldW)) : 30;
         grid.PRESSURE_TEND[idx] = 0;
         grid.LIGHTNING[idx] = (tsSum / wSum) > 0.15 ? (tsSum / wSum) * 0.8 : 0;
         grid.SST[idx] = sstW > 0 ? sstSum / sstW : Math.max(6, Math.min(27, tSl * 0.65 + 7));
@@ -2803,7 +2856,7 @@ window.METFS_ENGINE = (function () {
       windDirDeg,
       precipMmH: isNow ? 0 : precipMmH,
       precipTypeCode,
-      snow1hCm: eval1cmParam(g, isNow ? 'SNOW_RATE' : 'SNOW_1H', lat, lon, zRaw, !isNow, slopeY, slopeX) || 0,
+      snow1hCm: isNow ? 0 : (eval1cmParam(g, 'SNOW_1H', lat, lon, zRaw, true, slopeY, slopeX) || 0),
       snowAccumCm: isNow ? 0 : (eval1cmParam(g, 'SNOW_ACCUM', lat, lon, zRaw, true, slopeY, slopeX) || 0),
       wetBulbC,
       lightningFlKm2H: isNow ? 0 : (eval1cmParam(g, 'LIGHTNING', lat, lon, zRaw, true, slopeY, slopeX) || 0),
@@ -2816,7 +2869,7 @@ window.METFS_ENGINE = (function () {
       pTend3h: isNow ? (sampleGrid(g, 'PRESSURE_TEND', lat, lon) || 0) : NaN,
       cloudBaseM: eval1cmParam(g, 'CLOUD_BASE', lat, lon, zRaw, !isNow, slopeY, slopeX),
       icingPct: NaN,
-      rain1h: isNow ? (eval1cmParam(g, 'RAIN_1H', lat, lon, zRaw, false, slopeY, slopeX) || 0) : 0,
+      rain1h: 0,
       rain24h: isNow ? (eval1cmParam(g, 'RAIN_24H', lat, lon, zRaw, false, slopeY, slopeX) || 0) : 0,
       freezingLevelM: eval1cmParam(g, 'FREEZING_LEVEL', lat, lon, zRaw, !isNow, slopeY, slopeX)
     };

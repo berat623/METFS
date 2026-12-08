@@ -5,12 +5,16 @@ Kaynaklar: MGM 81 il tüm otomatik istasyonlar, METAR, ve bölgesel MAX radarlar
 (ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs — Türkiye kompozit KULLANILMAZ).
 """
 import concurrent.futures
+import datetime
 import gzip
 import json
 import math
 import os
+import struct
 import time
+import urllib.parse
 import urllib.request
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
@@ -19,6 +23,8 @@ MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
 BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
 UKMO_JSON = os.path.join(DATA_DIR, "ukmo_grid.json")
+PWS_ELEV_JSON = os.path.join(DATA_DIR, "pws_elev_cache.json")
+PWS_WXM_CACHE_JSON = os.path.join(DATA_DIR, "pws_wxm_cache.json")
 
 # Bölgesel MGM MAX radarları (250 km menzil, 880x720) — kompozit kullanılmaz
 RADAR_SITES = ["ist", "brs", "blk", "izm", "mgl", "ant", "zng", "smn", "trb", "erz", "krm", "svs"]
@@ -263,6 +269,558 @@ def collect_metar():
     return obs
 
 
+# =========================================================================
+# AWS TERRARIUM DEM ELEVATION RESOLVER (Pure stdlib PNG decoder + cache)
+# =========================================================================
+_DEM_TILE_MEM = {}
+
+
+def _decode_png_rgb(raw_bytes):
+    if not raw_bytes or raw_bytes[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    w = h = color_type = 0
+    idat = bytearray()
+    n = len(raw_bytes)
+    while pos + 8 <= n:
+        length = struct.unpack(">I", raw_bytes[pos:pos + 4])[0]
+        ctype = raw_bytes[pos + 4:pos + 8]
+        chunk = raw_bytes[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if ctype == b"IHDR":
+            w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+            if bit_depth != 8 or color_type not in (2, 6):
+                return None
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+    if w != 256 or h != 256 or not idat:
+        return None
+    bpp = 3 if color_type == 2 else 4
+    stride = w * bpp
+    raw = zlib.decompress(bytes(idat))
+    out = bytearray(h * stride)
+    prev = bytes(stride)
+    in_off = 0
+    for y in range(h):
+        ftype = raw[in_off]
+        in_off += 1
+        row = bytearray(raw[in_off:in_off + stride])
+        in_off += stride
+        if ftype == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif ftype == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif ftype == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif ftype == 4:
+            for i in range(stride):
+                a = row[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[i] = (row[i] + pr) & 0xFF
+        out[y * stride:(y + 1) * stride] = row
+        prev = row
+    return (bpp, out)
+
+
+def load_pws_elev_cache():
+    if os.path.exists(PWS_ELEV_JSON):
+        try:
+            with open(PWS_ELEV_JSON, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+    return {}
+
+
+def save_pws_elev_cache(cache):
+    try:
+        with open(PWS_ELEV_JSON, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        pass
+
+
+def lookup_dem_elev(lat, lon, elev_cache):
+    ck = f"{lat:.4f},{lon:.4f}"
+    if ck in elev_cache:
+        return int(elev_cache[ck])
+    z = 10
+    scale = 1 << z
+    rad = math.radians(lat)
+    merc_y = (1.0 - math.log(math.tan(rad) + 1.0 / math.cos(rad)) / math.pi) * 0.5
+    gx = ((lon + 180.0) / 360.0) * scale * 256.0
+    gy = merc_y * scale * 256.0
+    tx, ty = int(gx) >> 8, int(gy) >> 8
+    px, py = max(0, min(255, int(gx) & 255)), max(0, min(255, int(gy) & 255))
+    tkey = f"{z}/{tx}/{ty}"
+    tile = _DEM_TILE_MEM.get(tkey)
+    if tile is None:
+        raw = http_get(f"https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{tx}/{ty}.png", timeout=12)
+        tile = _decode_png_rgb(raw) if raw else False
+        _DEM_TILE_MEM[tkey] = tile
+    if tile and tile is not False:
+        bpp, buf = tile
+        off = (py * 256 + px) * bpp
+        el = (buf[off] * 256 + buf[off + 1] + buf[off + 2] / 256.0) - 32768.0
+        el_i = max(0, int(round(el)))
+        elev_cache[ck] = el_i
+        return el_i
+    return 0
+
+
+def _in_turkey_bbox(lat, lon):
+    return lat is not None and lon is not None and 35.5 <= lat <= 42.5 and 25.5 <= lon <= 45.0
+
+
+# =========================================================================
+# MULTI-NETWORK PWS COLLECTORS (WeatherXM + Netatmo + Davis + Ecowitt + Ambient)
+# =========================================================================
+def collect_weatherxm(elev_cache):
+    """WeatherXM public Explorer API (zero auth): rolling-cache polite collector for all active Turkish stations."""
+    raw = http_get("https://api.weatherxm.com/api/v1/cells", timeout=20)
+    tr_cells = []
+    if raw:
+        try:
+            cells = json.loads(raw.decode("utf-8"))
+            for c in cells:
+                cnt = int(c.get("active_device_count") or 0)
+                if cnt <= 0:
+                    continue
+                ctr = c.get("center")
+                if not ctr:
+                    continue
+                la, lo = valid_num(ctr.get("lat"), 35.5, 42.5, 5), valid_num(ctr.get("lon"), 25.5, 45.0, 5)
+                if la is not None and lo is not None:
+                    tr_cells.append((c["index"], cnt))
+        except Exception:
+            pass
+
+    cache = {}
+    if os.path.exists(PWS_WXM_CACHE_JSON):
+        try:
+            with open(PWS_WXM_CACHE_JSON, "r", encoding="utf-8") as f:
+                obj = json.load(f)
+            if isinstance(obj, dict):
+                cache = obj
+        except Exception:
+            cache = {}
+
+    now_ts = time.time()
+    # Sort active cells: oldest/uncached first, tie-break by highest station count
+    tr_cells.sort(key=lambda item: (cache.get(item[0], {}).get("ts", 0), -item[1]))
+
+    t_start = time.time()
+    max_budget_s = 25.0
+    fetched = 0
+    for idx, _cnt in tr_cells:
+        if time.time() - t_start >= max_budget_s:
+            break
+        # Skip cells already refreshed in the last 10 minutes
+        if now_ts - cache.get(idx, {}).get("ts", 0) < 600:
+            break
+        url = f"https://api.weatherxm.com/api/v1/cells/{idx}/devices"
+        devs = None
+        rate_limited = False
+        for attempt in range(2):
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    devs = json.loads(resp.read().decode("utf-8"))
+                break
+            except Exception as exc:
+                if getattr(exc, "code", None) == 429:
+                    if attempt == 0:
+                        time.sleep(2.5)
+                        continue
+                    rate_limited = True
+                break
+        if rate_limited:
+            break
+        if devs is None:
+            continue
+
+        cell_obs = []
+        for d in devs or []:
+            did = d.get("id")
+            if not did or not d.get("isActive"):
+                continue
+            qod = (d.get("metrics") or {}).get("qod_score")
+            if qod is not None and qod < 55:
+                continue
+            cw = d.get("current_weather") or {}
+            ts_s = cw.get("timestamp")
+            if not ts_s:
+                continue
+            try:
+                dt = datetime.datetime.fromisoformat(ts_s.replace("Z", "+00:00"))
+                obs_ts = dt.timestamp()
+                if abs(now_ts - obs_ts) > 3600:
+                    continue
+            except Exception:
+                continue
+            ctr = d.get("location") or d.get("cellCenter") or {}
+            lat = valid_num(ctr.get("lat"), 35.5, 42.5, 5)
+            lon = valid_num(ctr.get("lon"), 25.5, 45.0, 5)
+            if not _in_turkey_bbox(lat, lon):
+                continue
+            t = valid_num(cw.get("temperature"), -50, 60)
+            rh = valid_num(cw.get("humidity"), 1, 100)
+            td = valid_num(cw.get("dew_point"), -60, 45)
+            # WeatherXM reports true station barometric pressure -> store as `pa`!
+            pa = valid_num(cw.get("pressure"), 550, 1065)
+            w_ms = valid_num(cw.get("wind_speed"), 0, 70)
+            wg_ms = valid_num(cw.get("wind_gust"), 0, 90)
+            wd = valid_num(cw.get("wind_direction"), 0, 360)
+            p24 = valid_num(cw.get("precipitation_accumulated"), 0, 600)
+            if t is None and rh is None and pa is None and w_ms is None:
+                continue
+            el = lookup_dem_elev(lat, lon, elev_cache)
+            if rh is not None and rh <= 4 and el < 1400 and (t is None or t < 22):
+                rh = None
+            rec = {
+                "s": "WXM",
+                "id": str(did)[:12],
+                "n": (d.get("address") or d.get("name") or str(did)[:8]).strip(),
+                "la": lat,
+                "lo": lon,
+                "el": el,
+                "_ts": int(obs_ts),
+            }
+            if t is not None:
+                rec["t"] = t
+            if rh is not None:
+                rec["rh"] = round(rh)
+            if td is not None:
+                rec["td"] = td
+            if pa is not None:
+                rec["pa"] = round(pa, 1)
+            if w_ms is not None:
+                rec["w"] = round(w_ms * 3.6, 1)
+            if wg_ms is not None:
+                rec["wg"] = round(wg_ms * 3.6, 1)
+            if wd is not None:
+                rec["wd"] = round(wd)
+            if p24 is not None:
+                rec["p24"] = round(p24, 1)
+            cell_obs.append(rec)
+
+        cache[idx] = {"ts": int(now_ts), "obs": cell_obs}
+        fetched += 1
+        time.sleep(0.35)
+
+    # Prune stale cache entries (> 75 min) and persist
+    active_set = {idx for idx, _ in tr_cells} if tr_cells else set(cache.keys())
+    clean_cache = {}
+    obs = []
+    seen = set()
+    for idx, entry in cache.items():
+        if idx not in active_set:
+            continue
+        if now_ts - entry.get("ts", 0) > 4500:
+            continue
+        clean_cache[idx] = entry
+        for rec in entry.get("obs") or []:
+            obs_ts = rec.get("_ts", entry.get("ts", 0))
+            if abs(now_ts - obs_ts) > 4200:
+                continue
+            did = rec.get("id")
+            if not did or did in seen:
+                continue
+            seen.add(did)
+            out_rec = {k: v for k, v in rec.items() if k != "_ts"}
+            obs.append(out_rec)
+
+    try:
+        with open(PWS_WXM_CACHE_JSON, "w", encoding="utf-8") as f:
+            json.dump(clean_cache, f, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        pass
+    print(f"WeatherXM: {len(obs)} canlı istasyon (bu tur {fetched}/{len(tr_cells)} hücre tarandı)")
+    return obs
+
+
+def collect_netatmo(elev_cache):
+    """Official Netatmo getpublicdata API (active when NETATMO_ACCESS_TOKEN is set)."""
+    token = os.environ.get("NETATMO_ACCESS_TOKEN", "").strip()
+    if not token:
+        return []
+    obs, seen = [], set()
+    now_ts = time.time()
+    lat_edges = [35.8, 38.0, 40.1, 42.2]
+    lon_edges = [25.6, 29.5, 33.4, 37.3, 41.2, 45.0]
+    hdrs = {"User-Agent": UA, "Authorization": f"Bearer {token}", "Accept": "application/json"}
+    for j in range(len(lat_edges) - 1):
+        for i in range(len(lon_edges) - 1):
+            url = (
+                f"https://api.netatmo.com/api/getpublicdata"
+                f"?lat_sw={lat_edges[j]}&lon_sw={lon_edges[i]}"
+                f"&lat_ne={lat_edges[j+1]}&lon_ne={lon_edges[i+1]}&filter=true"
+            )
+            raw = http_get(url, headers=hdrs, timeout=15)
+            if not raw:
+                continue
+            try:
+                body = json.loads(raw.decode("utf-8")).get("body") or []
+            except Exception:
+                continue
+            for st in body:
+                sid = st.get("_id")
+                if not sid or sid in seen:
+                    continue
+                loc = (st.get("place") or {}).get("location") or []
+                if len(loc) < 2:
+                    continue
+                lon = valid_num(loc[0], 25.5, 45.0, 5)
+                lat = valid_num(loc[1], 35.5, 42.5, 5)
+                if not _in_turkey_bbox(lat, lon):
+                    continue
+                el_raw = valid_num((st.get("place") or {}).get("altitude"), -50, 4500)
+                el = int(round(el_raw)) if el_raw is not None else lookup_dem_elev(lat, lon, elev_cache)
+                t = rh = mslp = w_kmh = wd = p24 = None
+                fresh_ok = False
+                for mdata in (st.get("measures") or {}).values():
+                    if not isinstance(mdata, dict):
+                        continue
+                    types = mdata.get("type") or []
+                    res_map = mdata.get("res") or {}
+                    if types and isinstance(res_map, dict):
+                        for ts_k, vals in res_map.items():
+                            try:
+                                if abs(now_ts - int(ts_k)) > 3600:
+                                    continue
+                            except Exception:
+                                continue
+                            fresh_ok = True
+                            for k_name, v_raw in zip(types, vals or []):
+                                if k_name == "temperature":
+                                    t = valid_num(v_raw, -50, 60)
+                                elif k_name == "humidity":
+                                    rh = valid_num(v_raw, 1, 100)
+                                elif k_name == "pressure":
+                                    mslp = valid_num(v_raw, 950, 1060)
+                    if mdata.get("wind_timeutc") and abs(now_ts - mdata["wind_timeutc"]) <= 3600:
+                        fresh_ok = True
+                        w_kmh = valid_num(mdata.get("wind_strength"), 0, 250)
+                        wd = valid_num(mdata.get("wind_angle"), 0, 360)
+                    if mdata.get("rain_timeutc") and abs(now_ts - mdata["rain_timeutc"]) <= 3600:
+                        fresh_ok = True
+                        p24 = valid_num(mdata.get("rain_24h"), 0, 600)
+                if not fresh_ok or (t is None and rh is None and mslp is None and w_kmh is None):
+                    continue
+                seen.add(sid)
+                city = (st.get("place") or {}).get("city") or str(sid)[-8:]
+                rec = {"s": "NETATMO", "id": str(sid)[-12:], "n": str(city).strip(), "la": lat, "lo": lon, "el": el}
+                if t is not None: rec["t"] = t
+                if rh is not None: rec["rh"] = round(rh)
+                if mslp is not None: rec["p"] = round(mslp, 1)
+                if w_kmh is not None: rec["w"] = round(w_kmh, 1)
+                if wd is not None: rec["wd"] = round(wd)
+                if p24 is not None: rec["p24"] = round(p24, 1)
+                obs.append(rec)
+    return obs
+
+
+def collect_davis(elev_cache):
+    """Official Davis WeatherLink v2 API (active when DAVIS_API_KEY + DAVIS_API_SECRET are set)."""
+    api_key = os.environ.get("DAVIS_API_KEY", "").strip()
+    api_secret = os.environ.get("DAVIS_API_SECRET", "").strip()
+    if not api_key or not api_secret:
+        return []
+    hdrs = {"User-Agent": UA, "X-Api-Secret": api_secret, "Accept": "application/json"}
+    raw = http_get(f"https://api.weatherlink.com/v2/stations?api-key={urllib.parse.quote(api_key)}", headers=hdrs, timeout=15)
+    if not raw:
+        return []
+    try:
+        stations = json.loads(raw.decode("utf-8")).get("stations") or []
+    except Exception:
+        return []
+    obs = []
+    now_ts = time.time()
+    for st in stations:
+        lat = valid_num(st.get("latitude"), 35.5, 42.5, 5)
+        lon = valid_num(st.get("longitude"), 25.5, 45.0, 5)
+        sid = st.get("station_id")
+        if not sid or not _in_turkey_bbox(lat, lon):
+            continue
+        cur_raw = http_get(f"https://api.weatherlink.com/v2/current/{sid}?api-key={urllib.parse.quote(api_key)}", headers=hdrs, timeout=15)
+        if not cur_raw:
+            continue
+        try:
+            sensors = json.loads(cur_raw.decode("utf-8")).get("sensors") or []
+        except Exception:
+            continue
+        t = rh = td = mslp = pa = w_kmh = wd = p24 = None
+        fresh_ok = False
+        for sen in sensors:
+            for row in sen.get("data") or []:
+                ts = row.get("ts") or 0
+                if ts and abs(now_ts - ts) > 3600:
+                    continue
+                fresh_ok = True
+                if row.get("temp") is not None:
+                    t = valid_num((float(row["temp"]) - 32.0) * 5.0 / 9.0, -50, 60)
+                if row.get("hum") is not None:
+                    rh = valid_num(row["hum"], 1, 100)
+                if row.get("dew_point") is not None:
+                    td = valid_num((float(row["dew_point"]) - 32.0) * 5.0 / 9.0, -60, 45)
+                if row.get("bar_absolute") is not None:
+                    pa = valid_num(float(row["bar_absolute"]) * 33.86389, 550, 1065)
+                if row.get("bar_sea_level") is not None:
+                    mslp = valid_num(float(row["bar_sea_level"]) * 33.86389, 950, 1060)
+                if row.get("wind_speed_last") is not None:
+                    w_kmh = valid_num(float(row["wind_speed_last"]) * 1.60934, 0, 250)
+                if row.get("wind_dir_last") is not None:
+                    wd = valid_num(row["wind_dir_last"], 0, 360)
+                if row.get("rainfall_last_24_hr_mm") is not None:
+                    p24 = valid_num(row["rainfall_last_24_hr_mm"], 0, 600)
+        if not fresh_ok or (t is None and rh is None and pa is None and mslp is None and w_kmh is None):
+            continue
+        el_ft = valid_num(st.get("elevation"), -200, 15000)
+        el = int(round(el_ft * 0.3048)) if el_ft is not None else lookup_dem_elev(lat, lon, elev_cache)
+        rec = {"s": "DAVIS", "id": str(sid), "n": (st.get("station_name") or f"Davis-{sid}").strip(), "la": lat, "lo": lon, "el": el}
+        if t is not None: rec["t"] = t
+        if rh is not None: rec["rh"] = round(rh)
+        if td is not None: rec["td"] = td
+        if pa is not None: rec["pa"] = round(pa, 1)
+        if mslp is not None: rec["p"] = round(mslp, 1)
+        if w_kmh is not None: rec["w"] = round(w_kmh, 1)
+        if wd is not None: rec["wd"] = round(wd)
+        if p24 is not None: rec["p24"] = round(p24, 1)
+        obs.append(rec)
+    return obs
+
+
+def collect_ecowitt(elev_cache):
+    """Official Ecowitt Cloud API v3 (active when ECOWITT_APP_KEY + ECOWITT_API_KEY are set)."""
+    app_key = os.environ.get("ECOWITT_APP_KEY", "").strip()
+    api_key = os.environ.get("ECOWITT_API_KEY", "").strip()
+    if not app_key or not api_key:
+        return []
+    raw = http_get(
+        f"https://api.ecowitt.net/api/v3/device/list?application_key={urllib.parse.quote(app_key)}&api_key={urllib.parse.quote(api_key)}",
+        timeout=15,
+    )
+    devices = []
+    if raw:
+        try:
+            devices = (json.loads(raw.decode("utf-8")).get("data") or {}).get("list") or []
+        except Exception:
+            devices = []
+    obs = []
+    for dev in devices:
+        mac = dev.get("mac")
+        lat = valid_num(dev.get("latitude"), 35.5, 42.5, 5)
+        lon = valid_num(dev.get("longitude"), 25.5, 45.0, 5)
+        if not mac or not _in_turkey_bbox(lat, lon):
+            continue
+        rt_raw = http_get(
+            f"https://api.ecowitt.net/api/v3/device/real_time?application_key={urllib.parse.quote(app_key)}&api_key={urllib.parse.quote(api_key)}&mac={urllib.parse.quote(mac)}&call_back=all&temp_unitid=1&pressure_unitid=3&wind_speed_unitid=7&rainfall_unitid=12",
+            timeout=15,
+        )
+        if not rt_raw:
+            continue
+        try:
+            data = json.loads(rt_raw.decode("utf-8")).get("data") or {}
+        except Exception:
+            continue
+        outd = data.get("outdoor") or {}
+        pres = data.get("pressure") or {}
+        wind = data.get("wind") or {}
+        rain = data.get("rainfall") or {}
+        t = valid_num((outd.get("temperature") or {}).get("value"), -50, 60)
+        rh = valid_num((outd.get("humidity") or {}).get("value"), 1, 100)
+        td = valid_num((outd.get("dew_point") or {}).get("value"), -60, 45)
+        pa = valid_num((pres.get("absolute") or {}).get("value"), 550, 1065)
+        mslp = valid_num((pres.get("relative") or {}).get("value"), 950, 1060)
+        w_kmh = valid_num((wind.get("wind_speed") or {}).get("value"), 0, 250)
+        wg_kmh = valid_num((wind.get("wind_gust") or {}).get("value"), 0, 300)
+        wd = valid_num((wind.get("wind_direction") or {}).get("value"), 0, 360)
+        p24 = valid_num((rain.get("daily") or {}).get("value"), 0, 600)
+        if t is None and rh is None and pa is None and mslp is None and w_kmh is None:
+            continue
+        el = lookup_dem_elev(lat, lon, elev_cache)
+        rec = {"s": "ECOWITT", "id": str(mac)[-12:], "n": (dev.get("name") or f"Ecowitt-{mac[-5:]}").strip(), "la": lat, "lo": lon, "el": el}
+        if t is not None: rec["t"] = t
+        if rh is not None: rec["rh"] = round(rh)
+        if td is not None: rec["td"] = td
+        if pa is not None: rec["pa"] = round(pa, 1)
+        if mslp is not None: rec["p"] = round(mslp, 1)
+        if w_kmh is not None: rec["w"] = round(w_kmh, 1)
+        if wg_kmh is not None: rec["wg"] = round(wg_kmh, 1)
+        if wd is not None: rec["wd"] = round(wd)
+        if p24 is not None: rec["p24"] = round(p24, 1)
+        obs.append(rec)
+    return obs
+
+
+def collect_ambient(elev_cache):
+    """Official Ambient Weather REST API (active when AMBIENT_API_KEY + AMBIENT_APP_KEY are set)."""
+    api_key = os.environ.get("AMBIENT_API_KEY", "").strip()
+    app_key = os.environ.get("AMBIENT_APP_KEY", "").strip()
+    if not api_key or not app_key:
+        return []
+    raw = http_get(
+        f"https://api.ambientweather.net/v1/devices?applicationKey={urllib.parse.quote(app_key)}&apiKey={urllib.parse.quote(api_key)}",
+        timeout=15,
+    )
+    if not raw:
+        return []
+    try:
+        devs = json.loads(raw.decode("utf-8")) or []
+    except Exception:
+        return []
+    obs = []
+    now_ms = time.time() * 1000.0
+    for d in devs:
+        mac = d.get("macAddress")
+        coords = ((d.get("info") or {}).get("coords") or {}).get("coords") or {}
+        lat = valid_num(coords.get("lat"), 35.5, 42.5, 5)
+        lon = valid_num(coords.get("lon"), 25.5, 45.0, 5)
+        ld = d.get("lastData") or {}
+        if not mac or not _in_turkey_bbox(lat, lon):
+            continue
+        if ld.get("dateutc") and abs(now_ms - float(ld["dateutc"])) > 3600000:
+            continue
+        t = valid_num((float(ld["tempf"]) - 32.0) * 5.0 / 9.0, -50, 60) if ld.get("tempf") is not None else None
+        rh = valid_num(ld.get("humidity"), 1, 100)
+        td = valid_num((float(ld["dewPoint"]) - 32.0) * 5.0 / 9.0, -60, 45) if ld.get("dewPoint") is not None else None
+        pa = valid_num(float(ld["baromabsin"]) * 33.86389, 550, 1065) if ld.get("baromabsin") is not None else None
+        mslp = valid_num(float(ld["baromrelin"]) * 33.86389, 950, 1060) if ld.get("baromrelin") is not None else None
+        w_kmh = valid_num(float(ld["windspeedmph"]) * 1.60934, 0, 250) if ld.get("windspeedmph") is not None else None
+        wg_kmh = valid_num(float(ld["windgustmph"]) * 1.60934, 0, 300) if ld.get("windgustmph") is not None else None
+        wd = valid_num(ld.get("winddir"), 0, 360)
+        p24 = valid_num(float(ld["dailyrainin"]) * 25.4, 0, 600) if ld.get("dailyrainin") is not None else None
+        if t is None and rh is None and pa is None and mslp is None and w_kmh is None:
+            continue
+        el_m = valid_num(((d.get("info") or {}).get("coords") or {}).get("elevation"), -50, 4500)
+        el = int(round(el_m)) if el_m is not None else lookup_dem_elev(lat, lon, elev_cache)
+        name = ((d.get("info") or {}).get("name") or f"Ambient-{mac[-5:]}").strip()
+        rec = {"s": "AMBIENT", "id": str(mac)[-12:], "n": name, "la": lat, "lo": lon, "el": el}
+        if t is not None: rec["t"] = t
+        if rh is not None: rec["rh"] = round(rh)
+        if td is not None: rec["td"] = td
+        if pa is not None: rec["pa"] = round(pa, 1)
+        if mslp is not None: rec["p"] = round(mslp, 1)
+        if w_kmh is not None: rec["w"] = round(w_kmh, 1)
+        if wg_kmh is not None: rec["wg"] = round(wg_kmh, 1)
+        if wd is not None: rec["wd"] = round(wd)
+        if p24 is not None: rec["p24"] = round(p24, 1)
+        obs.append(rec)
+    return obs
+
+
 def fetch_regional_radar(site):
     url = f"https://www.mgm.gov.tr/FTPDATA/uzal/radar/{site}/{site}max15.jpg"
     out_path = os.path.join(RADAR_DIR, f"{site}max15.jpg")
@@ -336,12 +894,12 @@ def update_kalman_station_bias(all_obs, now_sec):
     for o in all_obs:
         t = o.get("t")
         el = o.get("el")
-        if t is None or el is None:
+        if el is None:
             continue
         dep = None
-        if o.get("td") is not None:
+        if t is not None and o.get("td") is not None:
             dep = max(0.0, t - o["td"])
-        elif o.get("rh") is not None:
+        elif t is not None and o.get("rh") is not None:
             dep = max(0.0, t - _calc_td(t, o["rh"]))
         pcol = None
         if o.get("pa") is not None and 550 <= o["pa"] <= 1065:
@@ -357,6 +915,8 @@ def update_kalman_station_bias(all_obs, now_sec):
             pcol = o["p"]
         w_val = o.get("w")
         wlog = math.log1p(max(0.0, w_val)) if w_val is not None else None
+        if t is None and dep is None and pcol is None and wlog is None:
+            continue
 
         # Atmosferik rejim sınıflandırması: sakin-açık (c) vs rüzgarlı/bulutlu/yağışlı (w)
         wx = str(o.get("wx") or "").upper()
@@ -367,9 +927,11 @@ def update_kalman_station_bias(all_obs, now_sec):
         is_overcast = (cld is not None and cld >= 62) or is_cloudy_wx or has_rain
         reg = ("dw" if (is_windy or is_overcast) else "dc") if is_day else ("nw" if (is_windy or is_overcast) else "nc")
 
-        key = f"{o.get('s','')}:{o.get('n','')}"
+        src_tag = o.get("s", "")
+        is_wmo = src_tag in ("MGM", "METAR")
+        key = f"{src_tag}:{o.get('id') or o.get('n', '')}"
         item = {
-            "o": o, "k": key, "reg": reg, "la": o["la"], "lo": o["lo"], "el": el,
+            "o": o, "k": key, "reg": reg, "wmo": is_wmo, "la": o["la"], "lo": o["lo"], "el": el,
             "t": t, "dep": dep, "pcol": pcol, "wlog": wlog
         }
         pre.append(item)
@@ -382,7 +944,7 @@ def update_kalman_station_bias(all_obs, now_sec):
     for a in pre:
         bx = int(math.floor(a["lo"] / cell))
         by = int(math.floor(a["la"] / cell))
-        nb = []
+        nb_wmo, nb_all = [], []
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
                 for b in buckets.get((bx + dx, by + dy), ()):
@@ -392,7 +954,11 @@ def update_kalman_station_bias(all_obs, now_sec):
                     dlo = (b["lo"] - a["lo"]) * 0.76
                     d2 = dla * dla + dlo * dlo
                     if d2 <= 0.40 * 0.40:
-                        nb.append((d2, b))
+                        nb_all.append((d2, b))
+                        if b["wmo"]:
+                            nb_wmo.append((d2, b))
+        # Calibrate every station (especially PWS networks!) against WMO-grade MGM/METAR neighbors when >= 3 exist!
+        nb = nb_wmo if len(nb_wmo) >= 3 else nb_all
         if len(nb) < 3:
             continue
         nb.sort(key=lambda x: x[0])
@@ -406,15 +972,16 @@ def update_kalman_station_bias(all_obs, now_sec):
         k_n = f"n_{reg}"
 
         # 1. Rejim-koşullu sıcaklık artığı (7-NN yerel medyan)
-        tv = [b["t"] + 0.0068 * (b["el"] - a["el"]) for _, b in nb[:9]]
-        if len(tv) >= 3:
-            tv.sort()
-            rt = max(-4.0, min(4.0, a["t"] - tv[len(tv) // 2]))
-            st[k_t] = round(max(-3.0, min(3.0, (1.0 - alpha) * st.get(k_t, 0.0) + alpha * rt)), 3)
+        if a["t"] is not None:
+            tv = [b["t"] + 0.0068 * (b["el"] - a["el"]) for _, b in nb[:12] if b["t"] is not None][:9]
+            if len(tv) >= 3:
+                tv.sort()
+                rt = max(-4.0, min(4.0, a["t"] - tv[len(tv) // 2]))
+                st[k_t] = round(max(-3.0, min(3.0, (1.0 - alpha) * st.get(k_t, 0.0) + alpha * rt)), 3)
 
         # 2. Rejim-koşullu çiğ noktası depresyonu artığı
         if a["dep"] is not None:
-            dv = [b["dep"] + 0.0020 * (b["el"] - a["el"]) for _, b in nb[:11] if b["dep"] is not None][:7]
+            dv = [b["dep"] + 0.0020 * (b["el"] - a["el"]) for _, b in nb[:14] if b["dep"] is not None][:7]
             if len(dv) >= 3:
                 dv.sort()
                 rd = max(-5.0, min(5.0, a["dep"] - dv[len(dv) // 2]))
@@ -422,7 +989,7 @@ def update_kalman_station_bias(all_obs, now_sec):
 
         # 3. Basınç kalibrasyon artığı (rejimden bağımsız kalıcı barometre ofseti)
         if a["pcol"] is not None:
-            pv = [b["pcol"] for _, b in nb[:14] if b["pcol"] is not None][:7]
+            pv = [b["pcol"] for _, b in nb[:16] if b["pcol"] is not None][:7]
             if len(pv) >= 3:
                 pv.sort()
                 rp = max(-4.5, min(4.5, a["pcol"] - pv[len(pv) // 2]))
@@ -430,7 +997,7 @@ def update_kalman_station_bias(all_obs, now_sec):
 
         # 4. Rüzgar maruziyet / siperlenme artığı (log1p uzayında)
         if a["wlog"] is not None:
-            wv = [b["wlog"] for _, b in nb[:14] if b["wlog"] is not None][:7]
+            wv = [b["wlog"] for _, b in nb[:16] if b["wlog"] is not None][:7]
             if len(wv) >= 3:
                 wv.sort()
                 rw = max(-1.2, min(1.2, a["wlog"] - wv[len(wv) // 2]))
@@ -604,16 +1171,36 @@ def sync_ukmo_grid():
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     meta = load_mgm_meta()
+    elev_cache = load_pws_elev_cache()
+    elev_before = len(elev_cache)
+
     mgm_obs = collect_mgm(meta)
     metar_obs = collect_metar()
+    wxm_obs = collect_weatherxm(elev_cache)
+    netatmo_obs = collect_netatmo(elev_cache)
+    davis_obs = collect_davis(elev_cache)
+    ecowitt_obs = collect_ecowitt(elev_cache)
+    ambient_obs = collect_ambient(elev_cache)
     radars = collect_regional_radars()
 
-    all_obs = mgm_obs + metar_obs
+    if len(elev_cache) != elev_before:
+        save_pws_elev_cache(elev_cache)
+
+    all_obs = mgm_obs + metar_obs + wxm_obs + netatmo_obs + davis_obs + ecowitt_obs + ambient_obs
     now_sec = int(time.time())
     bias_n = update_kalman_station_bias(all_obs, now_sec) if all_obs else 0
+    counts = {
+        "mgm": len(mgm_obs),
+        "metar": len(metar_obs),
+        "wxm": len(wxm_obs),
+        "netatmo": len(netatmo_obs),
+        "davis": len(davis_obs),
+        "ecowitt": len(ecowitt_obs),
+        "ambient": len(ambient_obs),
+    }
     payload = {
         "updatedEpochSec": now_sec,
-        "counts": {"mgm": len(mgm_obs), "metar": len(metar_obs)},
+        "counts": counts,
         "radars": radars,
         "obs": all_obs,
     }
@@ -624,7 +1211,12 @@ def main():
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
     ukmo_status = sync_ukmo_grid()
     if all_obs:
-        print(f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}")
+        print(
+            f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, "
+            f"WXM={len(wxm_obs)}, Netatmo={len(netatmo_obs)}, Davis={len(davis_obs)}, "
+            f"Ecowitt={len(ecowitt_obs)}, Ambient={len(ambient_obs)}, "
+            f"KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}"
+        )
 
 
 if __name__ == "__main__":

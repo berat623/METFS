@@ -48,6 +48,13 @@ jobs:
       - name: 5 dakikalık canlı senkron döngüsü
         env:
           GH_TOKEN: ${{ github.token }}
+          NETATMO_ACCESS_TOKEN: ${{ secrets.NETATMO_ACCESS_TOKEN }}
+          DAVIS_API_KEY: ${{ secrets.DAVIS_API_KEY }}
+          DAVIS_API_SECRET: ${{ secrets.DAVIS_API_SECRET }}
+          ECOWITT_APP_KEY: ${{ secrets.ECOWITT_APP_KEY }}
+          ECOWITT_API_KEY: ${{ secrets.ECOWITT_API_KEY }}
+          AMBIENT_API_KEY: ${{ secrets.AMBIENT_API_KEY }}
+          AMBIENT_APP_KEY: ${{ secrets.AMBIENT_APP_KEY }}
         run: |
           set +e  # tek bir tur hata verse de döngü sürsün
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
@@ -79,10 +86,10 @@ jobs:
 
             timeout 200 python scripts/metnow-sync.py || echo "Senkron betiği hata verdi, sonraki turda tekrar denenecek."
 
-            # data/now.json + data/station_bias.json + data/ukmo_grid.json + data/radar/ -> tek commit'lik `data` dalı
+            # data/now.json + data/station_bias.json + data/pws_elev_cache.json + data/pws_wxm_cache.json + data/ukmo_grid.json + data/radar/ -> tek commit'lik `data` dalı
             if [ -f data/now.json ]; then
               rm -f "$IDX"
-              for p in data/now.json data/station_bias.json data/ukmo_grid.json data/radar; do
+              for p in data/now.json data/station_bias.json data/pws_elev_cache.json data/pws_wxm_cache.json data/ukmo_grid.json data/radar; do
                 [ -e "$p" ] && GIT_INDEX_FILE="$IDX" git add -f "$p"
               done
               TREE=$(GIT_INDEX_FILE="$IDX" git write-tree)

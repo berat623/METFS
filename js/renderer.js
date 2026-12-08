@@ -492,27 +492,21 @@ window.METFS_RENDERER = (function () {
 
     let extraHtml = '';
     if (state.isNow) {
-      const showSnowRate = state.selectedParameter === 'SNOW_RATE' || pt.snow1hCm >= 0.05;
       const showRadar = state.selectedParameter === 'RADAR' || pt.radarDbz >= 5;
-      if (showSnowRate || showRadar) {
-        const items = [];
-        if (showSnowRate) items.push(metric('Kar Yoğunluğu', `${pt.snow1hCm.toFixed(1)} cm/sa`));
-        if (showRadar) items.push(metric('Radar', pt.radarDbz < 5 ? '—' : `${Math.round(pt.radarDbz)} dBZ`));
-        extraHtml += `<div class="metric-row cols-${items.length}">${items.join('')}</div>`;
+      if (showRadar) {
+        extraHtml += `<div class="metric-row cols-2">${metric('Radar', pt.radarDbz < 5 ? '—' : `${Math.round(pt.radarDbz)} dBZ`)}${metric('Görüş', visText)}</div>`;
       }
       const cbText = (pt.cloudBaseM == null || Number.isNaN(pt.cloudBaseM) || pt.cloudBaseM < 0) ? 'Bulut yok' : `${Math.round(pt.cloudBaseM / 10) * 10} m`;
       const pTxt = Number.isFinite(pt.sfcPressureHpa) ? `${pt.sfcPressureHpa.toFixed(1)} hPa` : (Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—');
       extraHtml += `
-        <div class="metric-row">
+        <div class="metric-row cols-3">
           ${metric('Islak Term.', `${pt.wetBulbC.toFixed(1)}°C`)}
-          ${metric('Basınç (1 cm)', pTxt)}
-          ${metric('DSB Basınç', Number.isFinite(pt.mslpHpa) ? `${pt.mslpHpa.toFixed(1)} hPa` : '—')}
+          ${metric('Basınç', pTxt)}
           ${metric('Hamle', `${Math.round(pt.windGustKmh)} km/h`)}
         </div>
-        <div class="metric-row">
+        <div class="metric-row cols-3">
           ${metric('Bulut tabanı', cbText)}
           ${metric('Donma sev.', Number.isFinite(pt.freezingLevelM) ? `${Math.round(pt.freezingLevelM / 50) * 50} m` : '—')}
-          ${metric('Yağış 1 sa', `${(pt.rain1h || 0).toFixed(1)} mm`)}
           ${metric('Yağış 24 sa', `${(pt.rain24h || 0).toFixed(1)} mm`)}
         </div>
       `;
