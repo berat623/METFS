@@ -821,6 +821,91 @@ def collect_ambient(elev_cache):
     return obs
 
 
+def collect_sensor_community(elev_cache):
+    """Official Sensor.Community (Luftdaten) Open Data API (zero auth): live outdoor meteo sensors in Turkey bbox."""
+    raw = http_get("https://data.sensor.community/airrohr/v1/filter/box=35.5,25.5,42.5,45.0", timeout=20)
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return []
+    if not isinstance(items, list):
+        return []
+
+    now_ts = time.time()
+    latest = {}
+    for x in items:
+        loc = x.get("location") or {}
+        if loc.get("indoor") not in (0, "0", None):
+            continue
+        sens = x.get("sensor") or {}
+        sid = sens.get("id")
+        if not sid:
+            continue
+        lat = valid_num(loc.get("latitude"), 35.5, 42.5, 5)
+        lon = valid_num(loc.get("longitude"), 25.5, 45.0, 5)
+        if not _in_turkey_bbox(lat, lon):
+            continue
+        ts_s = x.get("timestamp")
+        obs_ts = now_ts
+        if ts_s:
+            try:
+                dt = datetime.datetime.strptime(str(ts_s)[:19], "%Y-%m-%d %H:%M:%S").replace(
+                    tzinfo=datetime.timezone.utc
+                )
+                obs_ts = dt.timestamp()
+                if abs(now_ts - obs_ts) > 3600:
+                    continue
+            except Exception:
+                pass
+        vals = {}
+        for sv in x.get("sensordatavalues") or []:
+            vt = sv.get("value_type")
+            if vt in ("temperature", "humidity", "pressure", "pressure_at_sealevel"):
+                vals[vt] = sv.get("value")
+        if not vals:
+            continue
+        prev = latest.get(sid)
+        if prev is None or obs_ts >= prev[0]:
+            latest[sid] = (obs_ts, lat, lon, str(loc.get("country") or "TR").upper(), vals)
+
+    obs = []
+    for sid, (_ts, lat, lon, cc, vals) in latest.items():
+        t = valid_num(vals.get("temperature"), -45, 58)
+        rh = valid_num(vals.get("humidity"), 1, 100)
+        pa_raw = valid_num(vals.get("pressure"), 55000, 106500)
+        pa = round(pa_raw / 100.0, 1) if pa_raw is not None else None
+        p_raw = valid_num(vals.get("pressure_at_sealevel"), 95000, 106000)
+        mslp = round(p_raw / 100.0, 1) if (pa is None and p_raw is not None) else None
+        if t is None and rh is None and pa is None and mslp is None:
+            continue
+        el = lookup_dem_elev(lat, lon, elev_cache)
+        if rh is not None and rh <= 4 and el < 1400 and (t is None or t < 22):
+            rh = None
+        if t is None and rh is None and pa is None and mslp is None:
+            continue
+        rec = {
+            "s": "SC",
+            "id": str(sid),
+            "n": f"SC-{cc}-{sid}",
+            "la": lat,
+            "lo": lon,
+            "el": el,
+        }
+        if t is not None:
+            rec["t"] = t
+        if rh is not None:
+            rec["rh"] = round(rh)
+        if pa is not None:
+            rec["pa"] = pa
+        elif mslp is not None:
+            rec["p"] = mslp
+        obs.append(rec)
+    print(f"Sensor.Community: {len(obs)} canlı açık-hava meteo sensörü")
+    return obs
+
+
 def fetch_regional_radar(site):
     url = f"https://www.mgm.gov.tr/FTPDATA/uzal/radar/{site}/{site}max15.jpg"
     out_path = os.path.join(RADAR_DIR, f"{site}max15.jpg")
@@ -1177,6 +1262,7 @@ def main():
     mgm_obs = collect_mgm(meta)
     metar_obs = collect_metar()
     wxm_obs = collect_weatherxm(elev_cache)
+    sc_obs = collect_sensor_community(elev_cache)
     netatmo_obs = collect_netatmo(elev_cache)
     davis_obs = collect_davis(elev_cache)
     ecowitt_obs = collect_ecowitt(elev_cache)
@@ -1186,13 +1272,14 @@ def main():
     if len(elev_cache) != elev_before:
         save_pws_elev_cache(elev_cache)
 
-    all_obs = mgm_obs + metar_obs + wxm_obs + netatmo_obs + davis_obs + ecowitt_obs + ambient_obs
+    all_obs = mgm_obs + metar_obs + wxm_obs + sc_obs + netatmo_obs + davis_obs + ecowitt_obs + ambient_obs
     now_sec = int(time.time())
     bias_n = update_kalman_station_bias(all_obs, now_sec) if all_obs else 0
     counts = {
         "mgm": len(mgm_obs),
         "metar": len(metar_obs),
         "wxm": len(wxm_obs),
+        "sc": len(sc_obs),
         "netatmo": len(netatmo_obs),
         "davis": len(davis_obs),
         "ecowitt": len(ecowitt_obs),
@@ -1213,7 +1300,7 @@ def main():
     if all_obs:
         print(
             f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, "
-            f"WXM={len(wxm_obs)}, Netatmo={len(netatmo_obs)}, Davis={len(davis_obs)}, "
+            f"WXM={len(wxm_obs)}, SC={len(sc_obs)}, Netatmo={len(netatmo_obs)}, Davis={len(davis_obs)}, "
             f"Ecowitt={len(ecowitt_obs)}, Ambient={len(ambient_obs)}, "
             f"KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}"
         )
