@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#000000" />
+  <title>METFS</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: #000000;
+      color: #e5e7eb;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 28px 20px;
+    }
+    main {
+      width: 100%;
+      max-width: 780px;
+      line-height: 1.72;
+      font-size: 16px;
+    }
+    p {
+      margin: 0 0 12px;
+    }
+    .hdr {
+      margin-bottom: 18px;
+      text-align: center;
+    }
+    .hdr p {
+      margin: 0 0 4px;
+    }
+    strong {
+      color: #ffffff;
+      font-weight: 700;
+    }
+    em {
+      font-style: italic;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92em;
+      font-style: normal;
+      font-weight: 400;
+      background: #1a1a1a;
+      color: #f3f4f6;
+      border: 1px solid #2e2e2e;
+      border-radius: 5px;
+      padding: 2px 7px;
+      word-break: break-all;
+    }
+    ol {
+      margin: 8px 0 14px;
+      padding-left: 28px;
+    }
+    ol li {
+      margin: 6px 0;
+    }
+    @media (max-width: 600px) {
+      body { padding: 18px 14px; align-items: flex-start; }
+      main { font-size: 14.5px; line-height: 1.6; overflow-wrap: anywhere; }
+      .hdr { font-size: 15px; }
+      ol { padding-left: 22px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="hdr">
+      <p><strong>T.C.</strong></p>
+      <p><strong>ÇEVRE, ŞEHİRCİLİK VE İKLİM DEĞİŞİKLİĞİ BAKANLIĞI</strong></p>
+      <p><strong>Meteoroloji Genel Müdürlüğü</strong></p>
+      <p>Bilgi İşlem Dairesi Başkanlığı / Hukuk Müşavirliği</p>
+    </div>
+
+    <p><strong>Konu:</strong> <em>Kurumumuz Bilişim Sistemlerinden İzinsiz Veri Çekilmesi ve Yayınlanması Hakkında Uyarı</em></p>
+
+    <p><strong>Sayın METFS (</strong> <code>berat623.github.io/METFS/</code> <strong>) Yöneticisi,</strong></p>
+
+    <p><em>Kurumumuz bilgi işlem altyapısı üzerinde yapılan güvenlik ve trafik incelemelerinde,</em> <code>berat623.github.io/METFS/</code> <em>adresi üzerinden sunucularımıza otomatik ve izinsiz sorgular gönderilerek meteorolojik verilerin çekildiği ve söz konusu verilerin Kurumumuzdan herhangi bir izin, protokol veya lisans alınmaksızın web sitenizde yayınlandığı tespit edilmiştir.</em></p>
+
+    <p><em>Meteoroloji Genel Müdürlüğü tarafından üretilen ve işlenen verilerin izinsiz olarak çekilmesi, kopyalanması ve üçüncü mecralarda paylaşılması;</em> <strong>5237 sayılı Türk Ceza Kanunu'nun bilişim suçlarına ilişkin hükümleri,</strong> <strong>5846 sayılı Fikir ve Sanat Eserleri Kanunu</strong> <em>ve</em> <strong>MGM Döner Sermaye İşletmesi Yönetmeliği</strong> <em>kapsamında hukuka aykırılık teşkil etmektedir.</em></p>
+
+    <p><em>İşbu bildirimin tarafınıza ulaşmasından itibaren</em> <strong>3 (üç) iş günü içerisinde:</strong></p>
+
+    <ol>
+      <li><em>Kurumumuz sunucularına yönelik otomatik veri çekme (bot/scraping) faaliyetlerinin derhal sonlandırılmasını,</em></li>
+      <li><em>İzinsiz temin edilen tüm meteorolojik verilerin web sitenizden ve sistemlerinizden kalıcı olarak kaldırılmasını</em></li>
+    </ol>
+
+    <p><em>önemle ihtar ederiz. Belirtilen süre içerisinde gerekli işlemlerin yapılmaması halinde;</em> <strong>5651 sayılı Kanun</strong> <em>uyarınca sitenize erişimin engellenmesi, Cumhuriyet Başsavcılığı'na suç duyurusunda bulunulması ve uğranılan zararların tazmini için her türlü hukuki ve cezai sürecin başlatılacağı hususunu bilgilerinize sunarız.</em></p>
+  </main>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        regs.forEach(function (r) { r.unregister(); });
+      }).catch(function () {});
+    }
+    if ('caches' in window) {
+      caches.keys().then(function (keys) {
+        keys.forEach(function (k) { caches.delete(k); });
+      }).catch(function () {});
+    }
+  </script>
+</body>
+</html>
