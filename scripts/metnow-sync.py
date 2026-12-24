@@ -11,6 +11,7 @@ import json
 import math
 import os
 import struct
+import subprocess
 import time
 import urllib.parse
 import urllib.request
@@ -22,10 +23,12 @@ RADAR_DIR = os.path.join(DATA_DIR, "radar")
 MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
 BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
-UKMO_JSON = os.path.join(DATA_DIR, "ukmo_grid.json")
+NOW_BIN = os.path.join(DATA_DIR, "now.bin")
+UKMO_BIN = os.path.join(DATA_DIR, "ukmo.bin")
 UKMO_PARTIAL = os.path.join(DATA_DIR, "ukmo_partial.json")
 PWS_ELEV_JSON = os.path.join(DATA_DIR, "pws_elev_cache.json")
 PWS_WXM_CACHE_JSON = os.path.join(DATA_DIR, "pws_wxm_cache.json")
+PACKER = os.path.join(ROOT, "scripts", "pack-data.js")
 
 # Bölgesel MGM MAX radarları (250 km menzil, 880x720) — kompozit kullanılmaz
 RADAR_SITES = ["ist", "brs", "blk", "izm", "mgl", "ant", "zng", "smn", "trb", "erz", "krm", "svs"]
@@ -1121,15 +1124,36 @@ def update_kalman_station_bias(all_obs, now_sec):
     return updated_count
 
 
+def pack_data(*args):
+    """
+    scripts/pack-data.js ile tarayıcı dosyalarını üretir (js/codec.js: sıkıştırma, js/engine.js: analiz).
+    Betik yazmadan önce sonucu kaynağıyla karşılaştırır; hata olursa eldeki dosya değişmez.
+    """
+    try:
+        res = subprocess.run(["node", PACKER, *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except Exception as exc:
+        print(f"Paketleme calismadi ({args[0]}): {exc}")
+        return False
+    print((res.stdout if res.returncode == 0 else f"Paketleme hatasi ({args[0]}): {res.stderr}").strip())
+    return res.returncode == 0
+
+
+def ukmo_bin_run():
+    """Eldeki data/ukmo.bin hangi koşudan? → (koşu başlangıcı, yayına giriş zamanı)"""
+    try:
+        with open(UKMO_BIN, "rb") as f:
+            magic, _rows, _cols, _hours, _t0, run_init, run_avail, _updated = struct.unpack("<IBBHIIII", f.read(24))
+        return (run_init, run_avail) if magic == 0x314D4B55 else (0, 0)
+    except Exception:
+        return (0, 0)
+
+
 def sync_ukmo_grid():
     """
-    Open-Meteo UKMO 10 km deterministik modelinin en son çalıştırmasını (00Z/06Z/12Z/18Z)
-    meta.json üzerinden kontrol eder; yeni çalıştırma çıktığı anda 9x11 (99 nokta) ızgarayı
-    (yüzey + 925/850/700/500/300 hPa Skew-T üst atmosfer dahil) tek seferde indirip
-    data/ukmo_grid.json olarak önbelleğe alır.
-    Böylece tarayıcı kullanıcıları Open-Meteo HTTP 429 limitine ASLA takılmaz!
+    Open-Meteo UKMO 10 km deterministik modelinin en son koşusunu (00Z/06Z/12Z/18Z) meta.json üzerinden
+    izler; yeni koşu çıktığında 9x11 (99 nokta) ızgarayı bir kez indirir ve kayıpsız sıkıştırıp
+    data/ukmo.bin olarak yazar. Ziyaretçiler yalnızca bu dosyayı indirir, Open-Meteo sınırına takılmaz.
     """
-    SCHEMA_VER = 2
     meta_url = "https://api.open-meteo.com/data/ukmo_global_deterministic_10km/static/meta.json"
     raw_meta = http_get(meta_url, timeout=15)
     if not raw_meta:
@@ -1141,20 +1165,9 @@ def sync_ukmo_grid():
 
     run_avail = int(meta.get("last_run_availability_time") or 0)
     run_init = int(meta.get("last_run_initialisation_time") or 0)
-    if os.path.exists(UKMO_JSON) and run_init > 0:
-        try:
-            with open(UKMO_JSON, "r", encoding="utf-8") as f:
-                cur = json.load(f)
-            avail_delta = run_avail - int(cur.get("runAvailSec") or 0)
-            if (
-                cur.get("schemaVer") == SCHEMA_VER
-                and cur.get("runInitSec") == run_init
-                and avail_delta < 1800
-                and len(cur.get("points") or []) >= 60
-            ):
-                return f"up-to-date(init={run_init})"
-        except Exception:
-            pass
+    cur_init, cur_avail = ukmo_bin_run()
+    if run_init > 0 and cur_init == run_init and run_avail - cur_avail < 1800:
+        return f"up-to-date(init={run_init})"
 
     rows, cols = 9, 11
     lat_min, lat_max = 39.55, 41.25
@@ -1167,22 +1180,21 @@ def sync_ukmo_grid():
             lats.append(f"{la:.3f}")
             lons.append(f"{lo:.3f}")
 
+    # Haritanın kullandığı değişkenler; js/codec.js içindeki UKMO_VARS ile aynı olmalı
     vars_str = ",".join([
-        "temperature_2m", "relative_humidity_2m", "dew_point_2m", "apparent_temperature",
-        "precipitation", "snowfall", "weather_code",
-        "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
-        "visibility", "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m", "cape", "pressure_msl",
-        "temperature_925hPa", "relative_humidity_925hPa", "geopotential_height_925hPa",
-        "temperature_850hPa", "relative_humidity_850hPa", "wind_speed_850hPa", "wind_direction_850hPa", "geopotential_height_850hPa",
-        "temperature_700hPa", "relative_humidity_700hPa", "wind_speed_700hPa", "wind_direction_700hPa", "geopotential_height_700hPa",
-        "temperature_500hPa", "relative_humidity_500hPa", "wind_speed_500hPa", "wind_direction_500hPa", "geopotential_height_500hPa",
-        "temperature_300hPa", "relative_humidity_300hPa", "wind_speed_300hPa", "wind_direction_300hPa", "geopotential_height_300hPa"
+        "pressure_msl", "temperature_2m", "relative_humidity_2m", "dew_point_2m",
+        "temperature_925hPa", "geopotential_height_925hPa", "temperature_850hPa", "geopotential_height_850hPa",
+        "temperature_700hPa", "geopotential_height_700hPa", "temperature_500hPa",
+        "relative_humidity_925hPa", "relative_humidity_850hPa", "relative_humidity_700hPa",
+        "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "cloud_cover", "visibility",
+        "wind_speed_10m", "wind_gusts_10m", "wind_direction_10m", "wind_speed_500hPa", "wind_direction_500hPa",
+        "precipitation", "snowfall", "cape"
     ])
 
     # Yarım kalan indirme sonraki turda kaldığı yerden sürer (429/zaman aşımında baştan başlamaz)
     all_pts = []
     chunk_size = cols
-    partial_key = [SCHEMA_VER, run_init, run_avail]
+    partial_key = [vars_str, run_init, run_avail]
     try:
         with open(UKMO_PARTIAL, "r", encoding="utf-8") as f:
             saved = json.load(f)
@@ -1229,44 +1241,34 @@ def sync_ukmo_grid():
     if len(all_pts) != rows * cols:
         return f"incomplete({len(all_pts)})"
 
-    # Trim trailing null hours beyond UKMO 169h horizon & compact numbers to 1 decimal
+    # Koşunun ulaşmadığı son saatler atılır (UKMO ufku 169 saat); değerler yuvarlanmadan paketlenir
     t0 = all_pts[0].get("hourly", {}).get("temperature_2m", [])
     valid_h = 0
     for h_i, v in enumerate(t0):
         if v is not None:
             valid_h = h_i + 1
     max_h = max(24, min(169, valid_h))
-    shared_time = all_pts[0].get("hourly", {}).get("time", [])[:max_h]
-
-    compact_pts = []
-    for item in all_pts:
-        hr_in = item.get("hourly", {})
-        hr_out = {}
-        for k, arr in hr_in.items():
-            if k == "time" or not isinstance(arr, list):
-                continue
-            sl = arr[:max_h]
-            hr_out[k] = [round(v, 1) if isinstance(v, float) else v for v in sl]
-        compact_pts.append({
-            "elevation": round(float(item.get("elevation") or 0), 1),
-            "hourly": hr_out,
-        })
-
-    out_obj = {
-        "schemaVer": SCHEMA_VER,
+    model = {
         "rows": rows,
         "cols": cols,
         "runInitSec": run_init,
         "runAvailSec": run_avail,
         "updatedEpochSec": int(time.time()),
-        "time": shared_time,
-        "points": compact_pts,
+        "time": all_pts[0]["hourly"]["time"][:max_h],
+        "points": [
+            {"elevation": p.get("elevation"), "hourly": {k: v[:max_h] for k, v in p["hourly"].items() if k != "time"}}
+            for p in all_pts
+        ],
     }
-    with open(UKMO_JSON, "w", encoding="utf-8") as f:
-        json.dump(out_obj, f, ensure_ascii=False, separators=(",", ":"))
-    if os.path.exists(UKMO_PARTIAL):
-        os.remove(UKMO_PARTIAL)
-    return f"updated(pts={len(compact_pts)},h={max_h},init={run_init})"
+    full = UKMO_PARTIAL + ".tmp"
+    with open(full, "w", encoding="utf-8") as f:
+        json.dump(model, f, separators=(",", ":"))
+    packed = pack_data("ukmo", full)
+    os.remove(full)
+    if not packed:
+        return "pack-failed"  # indirilen noktalar durur, sonraki turda yalnızca paketleme yinelenir
+    os.remove(UKMO_PARTIAL)
+    return f"updated(pts={len(all_pts)},h={max_h},init={run_init})"
 
 
 def main():
@@ -1310,6 +1312,9 @@ def main():
     if all_obs:
         with open(OUT_JSON, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+        # Hazır analiz üretilemezse eskisi de kalkar: site ham gözlemlerden (now.json) kendisi hesaplar
+        if not pack_data("now") and os.path.exists(NOW_BIN):
+            os.remove(NOW_BIN)
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
     ukmo_status = sync_ukmo_grid()
