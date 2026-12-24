@@ -89,7 +89,7 @@ jobs:
             # Site verileri (now.bin, now.json, places.json, ukmo.bin, radar/) + sonraki turun belleği (station_bias, pws_*) -> tek commit'lik `data` dalı
             if [ -f data/now.json ]; then
               rm -f "$IDX"
-              for p in data/now.json data/now.bin data/places.json data/station_bias.json data/pws_elev_cache.json data/pws_wxm_cache.json data/ukmo.bin data/ukmo_grid.json data/radar; do
+              for p in data/now.json data/now.bin data/places.json data/station_bias.json data/pws_elev_cache.json data/pws_wxm_cache.json data/ukmo.bin data/radar; do
                 [ -e "$p" ] && GIT_INDEX_FILE="$IDX" git add -f "$p"
               done
               TREE=$(GIT_INDEX_FILE="$IDX" git write-tree)

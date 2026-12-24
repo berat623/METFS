@@ -1,11 +1,11 @@
 {
   "name": "METFS 30 M — METFS NOW",
   "short_name": "METFS",
-  "description": "METFS NOW 1 cm anlık meteoroloji analizi ve METFS 30 M 7 günlük yüksek çözünürlüklü hava tahmini",
+  "description": "METFS NOW canlı gözlem haritası ve METFS 30 M yüksek çözünürlüklü hava tahmini",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#111318",
-  "theme_color": "#0B57D0",
+  "theme_color": "#CD0100",
   "orientation": "any",
   "icons": [
     {
