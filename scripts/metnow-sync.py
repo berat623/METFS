@@ -23,6 +23,7 @@ MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
 BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
 UKMO_JSON = os.path.join(DATA_DIR, "ukmo_grid.json")
+UKMO_PARTIAL = os.path.join(DATA_DIR, "ukmo_partial.json")
 PWS_ELEV_JSON = os.path.join(DATA_DIR, "pws_elev_cache.json")
 PWS_WXM_CACHE_JSON = os.path.join(DATA_DIR, "pws_wxm_cache.json")
 
@@ -1178,9 +1179,18 @@ def sync_ukmo_grid():
         "temperature_300hPa", "relative_humidity_300hPa", "wind_speed_300hPa", "wind_direction_300hPa", "geopotential_height_300hPa"
     ])
 
+    # Yarım kalan indirme sonraki turda kaldığı yerden sürer (429/zaman aşımında baştan başlamaz)
     all_pts = []
-    chunk_size = 33
-    for c0 in range(0, len(lats), chunk_size):
+    chunk_size = cols
+    partial_key = [SCHEMA_VER, run_init, run_avail]
+    try:
+        with open(UKMO_PARTIAL, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved.get("key") == partial_key:
+            all_pts = saved["points"]
+    except Exception:
+        pass
+    for c0 in range(len(all_pts), len(lats), chunk_size):
         la_s = ",".join(lats[c0:c0 + chunk_size])
         lo_s = ",".join(lons[c0:c0 + chunk_size])
         url = (
@@ -1208,7 +1218,11 @@ def sync_ukmo_grid():
         except Exception:
             return "json-failed"
         arr = parsed if isinstance(parsed, list) else [parsed]
+        if len(arr) != chunk_size:
+            return f"chunk-incomplete({len(arr)})"
         all_pts.extend(arr)
+        with open(UKMO_PARTIAL, "w", encoding="utf-8") as f:
+            json.dump({"key": partial_key, "points": all_pts}, f)
         if c0 + chunk_size < len(lats):
             time.sleep(2.2)
 
@@ -1250,6 +1264,8 @@ def sync_ukmo_grid():
     }
     with open(UKMO_JSON, "w", encoding="utf-8") as f:
         json.dump(out_obj, f, ensure_ascii=False, separators=(",", ":"))
+    if os.path.exists(UKMO_PARTIAL):
+        os.remove(UKMO_PARTIAL)
     return f"updated(pts={len(compact_pts)},h={max_h},init={run_init})"
 
 

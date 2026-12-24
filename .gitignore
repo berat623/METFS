@@ -11,4 +11,5 @@ Desktop.ini
 data/now.json
 data/station_bias.json
 data/ukmo_grid.json
+data/ukmo_partial.json
 data/radar/

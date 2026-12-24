@@ -104,6 +104,7 @@
   const fcHourSlider = document.getElementById('fc-hour-slider');
   const fcTimeMain = document.getElementById('fc-time-main');
   const fcTimeRel = document.getElementById('fc-time-rel');
+  const fcRunInfo = document.getElementById('fc-run-info');
   const fcHourBadge = document.getElementById('fc-hour-badge');
   const btnPlay = document.getElementById('btn-play');
   const btnPlayIcon = document.getElementById('btn-play-icon');
@@ -225,9 +226,9 @@
 
     if (loading || errMsg) {
       loadingOverlay.classList.remove('hidden');
-      loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
+      loadingTitle.textContent = state.isNow ? 'METFS NOW' : 'METFS 30 M';
       if (loading) {
-        loadingSub.textContent = state.isNow ? 'Canlı veriler indiriliyor' : 'METFS 1 CM verileri indiriliyor';
+        loadingSub.textContent = state.isNow ? 'Canlı veriler indiriliyor' : 'METFS 30 M verileri indiriliyor';
         loadingSub.style.color = 'var(--on-surface-variant)';
         loadingTrack.classList.remove('hidden');
         loadingPct.classList.remove('hidden');
@@ -306,7 +307,7 @@
 
   function syncModeUI() {
     modeBtn.classList.toggle('is-now', state.isNow);
-    modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 1 CM';
+    modeBtnText.textContent = state.isNow ? 'METFS NOW' : 'METFS 30 M';
     document.body.classList.toggle('is-forecast-mode', !state.isNow);
     nowPillRow.classList.toggle('hidden', !state.isNow);
     nowBottomCard.classList.add('hidden');
@@ -337,7 +338,9 @@
     R.renderViewport1cmProgressive(map, state, gen, applyLayer);
 
     // 2. Download any missing high-res AWS Terrarium DEM tiles for this viewport & refine!
-    Engine.prefetchDemForBounds(map.getBounds(), map.getZoom()).then(res => {
+    //    (METFS 30 M workers fetch their own tiles)
+    if (!state.isNow && R.forecastWorkersReady()) return;
+    Engine.prefetchDemForBounds(map.getBounds(), map.getZoom(), !state.isNow).then(res => {
       if (res && res.loaded > 0 && gen === state.renderGen && state.isReady) {
         R.renderViewport1cmProgressive(map, state, gen, applyLayer);
       }
@@ -382,6 +385,7 @@
     } else {
       fcTimeRel.textContent = `${-rel} saat öncesi`;
     }
+    fcRunInfo.textContent = `30 m arazi indirgeme${fc.runInitSec ? ' · Model koşusu ' + R.formatTurkishTime(fc.runInitSec) : ''}`;
     fcHourBadge.textContent = `+${state.selectedHour}s / ${Math.round((fc.maxHour + 1) / 24)}g`;
     fcHourSlider.max = fc.maxHour;
     fcHourSlider.value = state.selectedHour;
@@ -465,8 +469,11 @@
       const fc = await Engine.loadForecastData(p => {
         if (forecastShowOverlay && !state.isNow) setLoading(true, p);
       }, state.nowData);
+      // On a background refresh keep the hour the user is looking at ("now" keeps following the clock)
+      const prev = state.forecastData;
+      const keep = prev && state.selectedHour !== prev.nowRefHour ? fc.times.indexOf(prev.times[state.selectedHour]) : -1;
       state.forecastData = fc;
-      state.selectedHour = fc.nowRefHour;
+      state.selectedHour = keep >= 0 ? keep : fc.nowRefHour;
       const r0 = fc.nowRefHour;
       Engine.prewarmForecastHours(fc, [r0, r0 + 1, r0 + 2, r0 + 3, r0 + 6]);
       if (!state.isReady) showChrome();
@@ -475,6 +482,10 @@
       if (!state.isNow) {
         rebuildActiveBitmaps();
         updateForecastTimeLabels();
+        if (state.tappedPoint) {
+          state.tappedPoint = await Engine.buildPointReadout(state.tappedPoint.lat, state.tappedPoint.lon, state);
+          renderPointCardUI();
+        }
       }
     })();
     try {
@@ -490,6 +501,22 @@
     }
   }
 
+  // METFS 30 M auto-refresh: load a new model run as soon as the server has it, and follow the clock hour.
+  let forecastChecking = false;
+  async function refreshForecastIfStale() {
+    const fc = state.forecastData;
+    if (!fc || forecastChecking || state.forecastLoading || state.isPlaying || document.hidden) return;
+    forecastChecking = true;
+    try {
+      const newRun = await Engine.hasNewerForecast();
+      if (newRun) await Engine.preloadForecastCache(true);
+      const hourPassed = Date.now() / 1000 >= (fc.times[fc.nowRefHour + 1] || Infinity);
+      if (newRun || hourPassed) await loadForecast(false);
+    } finally {
+      forecastChecking = false;
+    }
+  }
+
   async function toggleMode() {
     stopPlay();
     state.isNow = !state.isNow;
@@ -498,9 +525,9 @@
     syncModeUI();
 
     if (!state.isNow) {
-      // Focus Kocaeli/Marmara domain for METFS 1 CM only if far away or zoomed far out
+      // Focus Kocaeli/Marmara domain for METFS 30 M only if far away or zoomed far out
       const c = map.getCenter(), z = map.getZoom();
-      if (Math.abs(c.lat - Engine.KOCAELI.CENTER_LAT) > 0.35 || Math.abs(c.lng - Engine.KOCAELI.CENTER_LON) > 0.45 || z < 8.0 || z > 12.2) {
+      if (Math.abs(c.lat - Engine.KOCAELI.CENTER_LAT) > 0.35 || Math.abs(c.lng - Engine.KOCAELI.CENTER_LON) > 0.45 || z < 8.0) {
         map.flyTo([Engine.KOCAELI.CENTER_LAT, Engine.KOCAELI.CENTER_LON], 9.2, { duration: isTouchPrimary ? 0.25 : 0.4 });
       }
       if (!state.forecastData) {
@@ -508,12 +535,14 @@
       } else {
         rebuildActiveBitmaps();
         updateForecastTimeLabels();
+        refreshForecastIfStale();
       }
     } else {
       if (!state.nowData) {
         await loadNow(true);
       } else {
         rebuildActiveBitmaps();
+        if (!state.nowRefreshing && Date.now() / 1000 - (state.nowData.updatedEpochSec || 0) >= 300) loadNow(false);
       }
     }
 
@@ -642,7 +671,7 @@
     drawList();
   }
 
-  // ---- Rich Skew-T + Hodograph Screen (Accessible directly from METFS NOW & METFS 1 CM!) ----
+  // ---- Rich Skew-T + Hodograph Screen (Accessible directly from METFS NOW & METFS 30 M!) ----
   const skewtCanvas = document.getElementById('skewt-canvas');
   const skewtHodoCanvas = document.getElementById('skewt-hodo-canvas');
   const skewtHourSlider = document.getElementById('skewt-hour-slider');
@@ -667,7 +696,7 @@
     const scr = document.getElementById('skewt-screen');
     scr.classList.remove('hidden');
     document.getElementById('skewt-title').textContent = `SKEW-T · ${loc.locationName}`;
-    document.getElementById('skewt-subtitle').textContent = `METFS 1 CM Sonda · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    document.getElementById('skewt-subtitle').textContent = `METFS 30 M Sonda · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
     skewtDiagEl.textContent = '16 basınç seviyesi indiriliyor ve termodinamik profil hesaplanıyor...';
     skewtIndicesEl.innerHTML = '';
     if (skewtTableWrapEl) skewtTableWrapEl.innerHTML = '';
@@ -758,7 +787,7 @@
       renderSkewTUI(null, true);
     };
   }
-  // ---- Interactive 20-Member METFS 1 CM Ensemble Screen ----
+  // ---- Interactive 20-Member METFS 30 M Ensemble Screen ----
   const ensCanvas = document.getElementById('ens-canvas');
   const ensCanvasWrap = document.getElementById('ens-canvas-wrap');
   const ensTooltip = document.getElementById('ens-tooltip');
@@ -777,8 +806,8 @@
     const scr = document.getElementById('ensemble-screen');
     scr.classList.remove('hidden');
     document.getElementById('ens-title').textContent = `ENSEMBLE · ${loc.locationName}`;
-    document.getElementById('ens-subtitle').textContent = `METFS 1 CM ENS (P01–P30) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
-    ensHoverBar.textContent = '30 üyeli METFS 1 CM Ensemble senaryoları hesaplanıyor...';
+    document.getElementById('ens-subtitle').textContent = `METFS 30 M ENS (P01–P30) · ${loc.elevationM} m · ${loc.lat.toFixed(4)}°K, ${loc.lon.toFixed(4)}°D`;
+    ensHoverBar.textContent = '30 üyeli METFS 30 M Ensemble senaryoları hesaplanıyor...';
     if (ensTooltip) ensTooltip.classList.add('hidden');
     ensSummaryEl.innerHTML = '';
     state.ensHoverIdx = -1;
@@ -786,7 +815,7 @@
     state.ensSelectedMember = 'ALL';
 
     try {
-      // Reuse already-fetched 7-day table if matching coordinates, else fetch METFS 1 CM deterministic control
+      // Reuse already-fetched 7-day table if matching coordinates, else fetch METFS 30 M deterministic control
       let tbl = state.detailTable;
       if (!tbl || Math.abs(tbl.lat - loc.lat) > 0.002 || Math.abs(tbl.lon - loc.lon) > 0.002) {
         tbl = await Engine.fetchLocationForecastTable(loc.lat, loc.lon, loc.locationName, loc.elevationM);
@@ -1123,11 +1152,16 @@
   loadingRetry.onclick = () => state.isNow ? loadNow(true) : loadForecast(true);
 
   fcOpacitySlider.oninput = e => setOpacity(e.target.value / 100);
+  let hourRaf = 0;
   fcHourSlider.oninput = e => {
     stopPlay();
     state.selectedHour = +e.target.value;
-    updateForecastTimeLabels();
-    rebuildActiveBitmaps();
+    if (hourRaf) return;
+    hourRaf = requestAnimationFrame(() => {
+      hourRaf = 0;
+      updateForecastTimeLabels();
+      rebuildActiveBitmaps();
+    });
   };
   btnPlay.onclick = togglePlay;
 
@@ -1170,15 +1204,17 @@
   // Auto-refresh METFS NOW every 5 minutes when tab is visible + immediate check on tab focus
   setInterval(() => {
     if (!document.hidden && state.isNow && !state.nowRefreshing) loadNow(false);
+    refreshForecastIfStale();
   }, 5 * 60 * 1000);
   document.addEventListener('visibilitychange', () => {
+    refreshForecastIfStale();
     if (!document.hidden && state.isNow && !state.nowRefreshing && state.nowData) {
       const ageSec = Math.floor(Date.now() / 1000) - (state.nowData.updatedEpochSec || 0);
       if (ageSec >= 240) loadNow(false);
     }
   });
 
-  // ---- Parallel Upfront Boot Sequence: Start BOTH METFS NOW + METFS 1 CM preload immediately at t=0! ----
+  // ---- Parallel Upfront Boot Sequence: Start BOTH METFS NOW + METFS 30 M preload immediately at t=0! ----
   Engine.preloadForecastCache().catch(() => {});
   loadNow(true).then(() => {
     setTimeout(() => loadForecast(false), 32);

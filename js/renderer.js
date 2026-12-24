@@ -50,34 +50,10 @@ window.METFS_RENDERER = (function () {
     const fineGrid = null;
     if (!baseGrid) return null;
 
-    const mapBounds = map.getBounds();
-    const dom = baseGrid.domain;
-    const s = Math.max(dom.LAT_MIN, mapBounds.getSouth());
-    const n = Math.min(dom.LAT_MAX, mapBounds.getNorth());
-    const w = Math.max(dom.LON_MIN, mapBounds.getWest());
-    const e = Math.min(dom.LON_MAX, mapBounds.getEast());
-    if (n <= s || e <= w) return null;
-
-    const nwPx = map.latLngToContainerPoint([n, w]);
-    const sePx = map.latLngToContainerPoint([s, e]);
-    const spanX = Math.max(16, Math.round((sePx.x - nwPx.x) * dprBoost));
-    const spanY = Math.max(16, Math.round((sePx.y - nwPx.y) * dprBoost));
-
-    const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
-    const cw = Math.max(48, Math.round(spanX * scaleDown));
-    const ch = Math.max(48, Math.round(spanY * scaleDown));
-
-    const demZ = Engine.chooseDemZoom(map.getZoom());
-
-    const lons = new Float64Array(cw);
-    const lats = new Float64Array(ch);
-    const mercN = Math.log(Math.tan(Math.PI / 4 + (n * Math.PI) / 360));
-    const mercS = Math.log(Math.tan(Math.PI / 4 + (s * Math.PI) / 360));
-    for (let i = 0; i < cw; i++) lons[i] = w + ((i + 0.5) / cw) * (e - w);
-    for (let j = 0; j < ch; j++) {
-      const m = mercN - ((j + 0.5) / ch) * (mercN - mercS);
-      lats[j] = (2 * Math.atan(Math.exp(m)) - Math.PI / 2) * (180 / Math.PI);
-    }
+    const geo = viewportGeometry(map, baseGrid.domain, maxPixels, dprBoost);
+    if (!geo) return null;
+    const { s, n, w, e, cw, ch, lats, lons } = geo;
+    const demZ = Engine.resolveDemZoom(map.getBounds(), map.getZoom(), !isNow);
 
     const c = document.createElement('canvas');
     c.width = cw;
@@ -102,6 +78,129 @@ window.METFS_RENDERER = (function () {
       rowSlopeX: new Float32Array(cw),
       nextRow: 0
     };
+  }
+
+  function viewportGeometry(map, dom, maxPixels, dprBoost) {
+    const mapBounds = map.getBounds();
+    const s = Math.max(dom.LAT_MIN, mapBounds.getSouth());
+    const n = Math.min(dom.LAT_MAX, mapBounds.getNorth());
+    const w = Math.max(dom.LON_MIN, mapBounds.getWest());
+    const e = Math.min(dom.LON_MAX, mapBounds.getEast());
+    if (n <= s || e <= w) return null;
+
+    const nwPx = map.latLngToContainerPoint([n, w]);
+    const sePx = map.latLngToContainerPoint([s, e]);
+    const spanX = Math.max(16, Math.round((sePx.x - nwPx.x) * dprBoost));
+    const spanY = Math.max(16, Math.round((sePx.y - nwPx.y) * dprBoost));
+
+    const scaleDown = Math.sqrt(Math.min(1, maxPixels / Math.max(1, spanX * spanY)));
+    const cw = Math.max(48, Math.round(spanX * scaleDown));
+    const ch = Math.max(48, Math.round(spanY * scaleDown));
+
+    const lons = new Float64Array(cw);
+    const lats = new Float64Array(ch);
+    const mercN = Math.log(Math.tan(Math.PI / 4 + (n * Math.PI) / 360));
+    const mercS = Math.log(Math.tan(Math.PI / 4 + (s * Math.PI) / 360));
+    for (let i = 0; i < cw; i++) lons[i] = w + ((i + 0.5) / cw) * (e - w);
+    for (let j = 0; j < ch; j++) {
+      const m = mercN - ((j + 0.5) / ch) * (mercN - mercS);
+      lats[j] = (2 * Math.atan(Math.exp(m)) - Math.PI / 2) * (180 / Math.PI);
+    }
+    return { s, n, w, e, cw, ch, lats, lons };
+  }
+
+  // ---- METFS 30 M: viewport is computed in Web Workers so the page never blocks ----
+  // Fast pass per request (only the newest waiting request is kept), then a cancellable HD pass at 30 m.
+  const pool = { workers: null, failed: false, nextId: 0, job: null, pending: null };
+
+  function forecastWorkersReady() {
+    if (pool.failed) return false;
+    if (pool.workers) return true;
+    if (typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') { pool.failed = true; return false; }
+    try {
+      const cores = navigator.hardwareConcurrency || 4;
+      const count = Math.max(1, Math.min(window.innerWidth <= 768 || IS_TOUCH_COARSE ? 2 : 4, cores - 1));
+      pool.workers = Array.from({ length: count }, () => {
+        const wk = new Worker(`js/render-worker.js?w=${window.innerWidth}`);
+        wk.onmessage = e => onWorkerMessage(e.data);
+        wk.onerror = () => {
+          // Fall back to the main-thread renderer for good
+          if (pool.failed) return;
+          pool.failed = true;
+          pool.workers.forEach(x => x.terminate());
+          const req = pool.pending || pool.job?.req;
+          pool.job = pool.pending = null;
+          if (req) renderViewport1cmProgressive(req.map, req.state, req.state.renderGen, req.onResult);
+        };
+        return wk;
+      });
+      return true;
+    } catch {
+      pool.failed = true;
+      return false;
+    }
+  }
+
+  function requestForecastRender(req) {
+    if (pool.job && !pool.job.hd) { pool.pending = req; return; }
+    startWorkerJob(req, false);
+  }
+
+  function startWorkerJob(req, hd, final = false) {
+    const { map, state } = req;
+    pool.job = null;
+    if (state.isNow || !state.activeGrid) return;
+    const isDesktop = window.innerWidth > 768 && !IS_TOUCH_COARSE;
+    const boost = hd ? Math.min(window.devicePixelRatio || 1, 1.5) : 1;
+    const budget = hd ? (isDesktop ? 2073600 : 600000) : (isDesktop ? 130000 : 50000);
+    const geo = viewportGeometry(map, state.activeGrid.domain, budget, boost);
+    if (!geo) return;
+    const Engine = window.METFS_ENGINE;
+    let demZ = Engine.resolveDemZoom(map.getBounds(), map.getZoom(), true);
+    // First visit to an area: show a sharp 60 m pass while the many 30 m tiles are still downloading
+    const interim = hd && !final && demZ === 12 && !Engine.demTilesReady(12, geo);
+    if (interim) demZ = 11;
+    const paramId = state.selectedParameter;
+    const id = ++pool.nextId;
+    const { cw, ch, lats, lons } = geo;
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const count = pool.workers.length;
+    pool.job = { id, hd, interim, req, geo, paramId, demZ, canvas, ctx: canvas.getContext('2d'), left: count };
+    pool.workers.forEach((wk, band) => {
+      const r0 = Math.floor((band * ch) / count), r1 = Math.floor(((band + 1) * ch) / count);
+      const bandLats = lats.slice(r0, r1);
+      wk.postMessage({
+        id, hd, band, grid: state.activeGrid, paramId, demZ, lons, lats: bandLats,
+        box: { s: bandLats[bandLats.length - 1], n: bandLats[0], w: geo.w, e: geo.e }
+      });
+    });
+  }
+
+  function onWorkerMessage(m) {
+    if (m.type === 'tile') { window.METFS_ENGINE.putDemTile(m.key, m.arr); return; }
+    const job = pool.job;
+    if (!job || m.id !== job.id) return;
+    const count = pool.workers.length, { cw, ch, s, n, w, e } = job.geo;
+    const r0 = Math.floor((m.band * ch) / count), r1 = Math.floor(((m.band + 1) * ch) / count);
+    job.ctx.putImageData(new ImageData(new Uint8ClampedArray(m.buf), cw, r1 - r0), 0, r0);
+    if (--job.left > 0) return;
+
+    pool.job = null;
+    const { state, onResult } = job.req;
+    if (!state.isNow) {
+      onResult({
+        canvas: job.canvas,
+        domain: { LAT_MIN: s, LAT_MAX: n, LON_MIN: w, LON_MAX: e },
+        scale: buildScale(job.paramId),
+        paramId: job.paramId, demZ: job.demZ, id: job.id
+      });
+    }
+    const next = pool.pending;
+    pool.pending = null;
+    if (next) startWorkerJob(next, false);
+    else if ((!job.hd || job.interim) && !state.isInteracting && !state.isPlaying) startWorkerJob(job.req, true, job.interim);
   }
 
   function processJobRows(job, timeBudgetMs) {
@@ -158,6 +257,10 @@ window.METFS_RENDERER = (function () {
   const IS_TOUCH_COARSE = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
   function renderViewport1cmProgressive(map, state, gen, onResult) {
+    if (!state.isNow && forecastWorkersReady()) {
+      requestForecastRender({ map, state, onResult });
+      return;
+    }
     // Fixed standard meteorological color scale (identical across all zoom levels!)
     const fixedScale = buildScale(state.selectedParameter);
 
@@ -265,7 +368,7 @@ window.METFS_RENDERER = (function () {
     const stepPx = isMobile ? 76 : 68;
     const startY = isMobile ? 96 : 86;
     const startX = isMobile ? 42 : 48;
-    const cacheKey = `${state.renderGen}_${state.isNow ? 1 : 0}_${paramId}_${state.selectedHour}`;
+    const cacheKey = `${state.renderGen}_${state.isNow ? 1 : 0}_${paramId}_${state.selectedHour}_${state.viewportLayer?.id || 0}`;
 
     let items = cachedLabels.items;
     if (!state.isInteracting && cachedLabels.key !== cacheKey) {
@@ -1529,7 +1632,7 @@ window.METFS_RENDERER = (function () {
     }
   }
 
-  // ---- Interactive 30-Member METFS 1 CM Ensemble Plume Chart Renderer (GEFS / ECMWF ENS Style) ----
+  // ---- Interactive 30-Member METFS 30 M Ensemble Plume Chart Renderer (GEFS / ECMWF ENS Style) ----
   function drawEnsemblePlume(canvas, ens, opts) {
     if (!canvas || !ens || !ens.hours) return null;
     const isDark = Boolean(opts?.isDark);
@@ -1893,7 +1996,7 @@ window.METFS_RENDERER = (function () {
     TABLE_COLUMNS,
     formatTurkishTime, formatNowClock, compassTr, formatParamShort,
     renderViewport1cmProgressive,
-    drawMapOverlay, renderLegend, renderPointCard,
+    drawMapOverlay, forecastWorkersReady, renderLegend, renderPointCard,
     renderForecastTable, drawSkewT, drawHodograph, renderSkewTDetails,
     drawEnsemblePlume
   };

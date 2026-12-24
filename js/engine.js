@@ -258,15 +258,18 @@ window.METFS_ENGINE = (function () {
   const demTiles = new Map();      // key "z/x/y" -> Float32Array(65536) (elev in meters)
   const demInFlight = new Map();   // key "z/x/y" -> Promise<Float32Array|null>
   const IS_MOBILE_DEVICE = typeof window !== 'undefined' && (window.innerWidth <= 768 || (window.matchMedia && window.matchMedia('(pointer: coarse)').matches));
-  const MAX_FINE_TILES = IS_MOBILE_DEVICE ? 76 : 148;
+  const MAX_FINE_TILES = IS_MOBILE_DEVICE ? 96 : 240;
   const fineKeysOrder = [];
   let _demDecodeCvs = null, _demDecodeCtx = null;
 
   function getDemDecodeCtx() {
     if (!_demDecodeCtx) {
-      _demDecodeCvs = document.createElement('canvas');
-      _demDecodeCvs.width = 256;
-      _demDecodeCvs.height = 256;
+      if (typeof document === 'undefined') _demDecodeCvs = new OffscreenCanvas(256, 256); // render-worker
+      else {
+        _demDecodeCvs = document.createElement('canvas');
+        _demDecodeCvs.width = 256;
+        _demDecodeCvs.height = 256;
+      }
       _demDecodeCtx = _demDecodeCvs.getContext('2d', { willReadFrequently: true });
     }
     return _demDecodeCtx;
@@ -290,16 +293,29 @@ window.METFS_ENGINE = (function () {
     return out;
   }
 
+  function putDemTile(key, arr) {
+    if (demTiles.has(key)) return;
+    demTiles.set(key, arr);
+    if (parseInt(key, 10) >= 10) {
+      fineKeysOrder.push(key);
+      while (fineKeysOrder.length > MAX_FINE_TILES) demTiles.delete(fineKeysOrder.shift());
+    }
+  }
+
+  /** Keep on-screen tiles newest so eviction only ever drops off-screen ones. */
+  function touchDemTile(key) {
+    const i = fineKeysOrder.indexOf(key);
+    if (i >= 0) { fineKeysOrder.splice(i, 1); fineKeysOrder.push(key); }
+  }
+
   function fetchDemTile(z, x, y) {
     const key = `${z}/${x}/${y}`;
     if (demTiles.has(key)) return Promise.resolve(demTiles.get(key));
     if (demInFlight.has(key)) return demInFlight.get(key);
 
     const p = new Promise(resolve => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.decoding = 'async';
-      img.onload = () => {
+      const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+      const onImage = img => {
         try {
           const ctx = getDemDecodeCtx();
           ctx.drawImage(img, 0, 0);
@@ -308,14 +324,7 @@ window.METFS_ENGINE = (function () {
           for (let i = 0, j = 0; i < 65536; i++, j += 4) {
             arr[i] = (rgba[j] * 256 + rgba[j + 1] + rgba[j + 2] / 256) - 32768;
           }
-          demTiles.set(key, arr);
-          if (z >= 10) {
-            fineKeysOrder.push(key);
-            while (fineKeysOrder.length > MAX_FINE_TILES) {
-              const old = fineKeysOrder.shift();
-              demTiles.delete(old);
-            }
-          }
+          putDemTile(key, arr);
           demInFlight.delete(key);
           resolve(arr);
         } catch {
@@ -323,11 +332,22 @@ window.METFS_ENGINE = (function () {
           resolve(null);
         }
       };
-      img.onerror = () => {
+      const onFail = () => {
         demInFlight.delete(key);
         resolve(null);
       };
-      img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+      if (typeof document === 'undefined') {
+        fetch(url).then(r => (r.ok ? r.blob() : Promise.reject(new Error('dem'))))
+          .then(b => createImageBitmap(b, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }))
+          .then(onImage).catch(onFail);
+        return;
+      }
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.decoding = 'async';
+      img.onload = () => onImage(img);
+      img.onerror = onFail;
+      img.src = url;
     });
     demInFlight.set(key, p);
     return p;
@@ -342,20 +362,54 @@ window.METFS_ENGINE = (function () {
     return 7;                       // ~1 km Türkiye geneli
   }
 
-  async function prefetchDemForBounds(bounds, mapZoom) {
+  /**
+   * DEM zoom actually used for a viewport: ideal zoom, stepped down one level at a time while it
+   * would need too many tiles. Prefetch and renderer both use this, so resolution never mixes.
+   * METFS 30 M targets z12 (~30 m, the native resolution of the elevation source).
+   */
+  function resolveDemZoom(bounds, mapZoom, isForecast = false) {
     const s = bounds.getSouth(), n = bounds.getNorth(), w = bounds.getWest(), e = bounds.getEast();
+    const count = z => tilesForBox(z, s, n, w, e).length;
+    if (isForecast) {
+      const cap = IS_MOBILE_DEVICE ? 48 : 170;
+      if (mapZoom >= 10.4 && count(12) <= cap) return 12;
+      if (mapZoom >= 9.4 && count(11) <= cap) return 11;
+      return mapZoom >= 8.0 && count(10) <= 48 ? 10 : 7;
+    }
     let z = chooseDemZoom(mapZoom);
-    let list = tilesForBox(z, s, n, w, e);
-    // Guard against huge screens requesting too many tiles at once
-    if (z === 14 && list.length > 24) { z = 13; list = tilesForBox(z, s, n, w, e); }
-    if (z === 13 && list.length > 28) { z = 12; list = tilesForBox(z, s, n, w, e); }
-    if (z === 12 && list.length > 36) { z = 10; list = tilesForBox(z, s, n, w, e); }
-    if (z === 10 && list.length > 36) { z = 7;  list = tilesForBox(z, s, n, w, e); }
+    if (z === 14 && count(14) > 24) z = 13;
+    if (z === 13 && count(13) > 28) z = 12;
+    if (z === 12 && count(12) > 36) z = 11;
+    if (z === 11 && count(11) > 36) z = 10;
+    if (z === 10 && count(10) > 36) z = 7;
+    return z;
+  }
 
-    const needed = list.filter(([x, y]) => !demTiles.has(`${z}/${x}/${y}`));
-    if (!needed.length) return { z, loaded: 0 };
+  async function prefetchDemTiles(z, box) {
+    const list = tilesForBox(z, box.s, box.n, box.w, box.e);
+    const needed = [];
+    for (const [x, y] of list) {
+      if (demTiles.has(`${z}/${x}/${y}`)) touchDemTile(`${z}/${x}/${y}`);
+      else needed.push([x, y]);
+    }
     await Promise.all(needed.map(([x, y]) => fetchDemTile(z, x, y)));
     return { z, loaded: needed.length };
+  }
+
+  function loadedDemTiles(z, box) {
+    return tilesForBox(z, box.s, box.n, box.w, box.e)
+      .map(([x, y]) => [`${z}/${x}/${y}`, demTiles.get(`${z}/${x}/${y}`)])
+      .filter(t => t[1]);
+  }
+
+  function demTilesReady(z, box) {
+    return tilesForBox(z, box.s, box.n, box.w, box.e).every(([x, y]) => demTiles.has(`${z}/${x}/${y}`));
+  }
+
+  function prefetchDemForBounds(bounds, mapZoom, isForecast = false) {
+    return prefetchDemTiles(resolveDemZoom(bounds, mapZoom, isForecast), {
+      s: bounds.getSouth(), n: bounds.getNorth(), w: bounds.getWest(), e: bounds.getEast()
+    });
   }
 
   let baseTurkeyDemPromise = null;
@@ -418,6 +472,7 @@ window.METFS_ENGINE = (function () {
     if (preferZ >= 14) { const v14 = sampleDemAtZ(14, lat, lon); if (!Number.isNaN(v14)) return v14; }
     if (preferZ >= 13) { const v13 = sampleDemAtZ(13, lat, lon); if (!Number.isNaN(v13)) return v13; }
     if (preferZ >= 12) { const v12 = sampleDemAtZ(12, lat, lon); if (!Number.isNaN(v12)) return v12; }
+    if (preferZ >= 11) { const v11 = sampleDemAtZ(11, lat, lon); if (!Number.isNaN(v11)) return v11; }
     if (preferZ >= 10) { const v10 = sampleDemAtZ(10, lat, lon); if (!Number.isNaN(v10)) return v10; }
     return sampleDemAtZ(7, lat, lon);
   }
@@ -431,6 +486,7 @@ window.METFS_ENGINE = (function () {
     { z: 14, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
     { z: 13, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
     { z: 12, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
+    { z: 11, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
     { z: 10, n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null },
     { z: 7,  n: 0, ty: 0, py: 0, py1: 0, wy: 0, slopeScale: 1, lastTx: -999999, arr: null }
   ];
@@ -439,9 +495,9 @@ window.METFS_ENGINE = (function () {
     const cw = lons.length;
     const my = mercY(lat);
     const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
-    const startK = preferZ >= 14 ? 0 : (preferZ >= 13 ? 1 : (preferZ >= 12 ? 2 : (preferZ >= 10 ? 3 : 4)));
+    const startK = preferZ >= 14 ? 0 : (preferZ >= 13 ? 1 : (preferZ >= 12 ? 2 : (preferZ >= 11 ? 3 : (preferZ >= 10 ? 4 : 5))));
 
-    for (let k = startK; k < 5; k++) {
+    for (let k = startK; k < 6; k++) {
       const ri = _rowScratch[k];
       const scale = 1 << ri.z;
       const n = scale * 256;
@@ -465,7 +521,7 @@ window.METFS_ENGINE = (function () {
       const lonFrac = (lons[i] + 180) * (1 / 360);
       let val = NaN, sx = 0, sy = 0;
 
-      for (let k = startK; k < 5; k++) {
+      for (let k = startK; k < 6; k++) {
         const ri = _rowScratch[k];
         const gx = lonFrac * ri.n - 0.5;
         const x0 = Math.floor(gx);
@@ -1729,7 +1785,7 @@ window.METFS_ENGINE = (function () {
   }
 
   /**
-   * Full 1 cm Micro-Topographic Atmospheric Physics Evaluator (for both METFS NOW & METFS 1 CM).
+   * Full 1 cm Micro-Topographic Atmospheric Physics Evaluator (for both METFS NOW & METFS 30 M).
    * Incorporates:
    *  - 2D terrain gradient (slopeX, slopeY) for solar aspect & orographic forcing w_oro = V · ∇z
    *  - Hypsometric barometric equation for 1 cm surface pressure P(z)
@@ -2340,7 +2396,7 @@ window.METFS_ENGINE = (function () {
     throw new Error(`${errPrefix} (HTTP ${lastStatus})`);
   }
 
-  let latestCachedUkmo = null; // Stores CDN data/ukmo_grid.json so METFS 1 CM, 7g Table, Ensemble & Skew-T never fail on 429!
+  let latestCachedUkmo = null; // Stores CDN data/ukmo_grid.json so METFS 30 M, 7g Table, Ensemble & Skew-T never fail on 429!
   let latestCachedUkmoTs = 0;
   let ukmoCachePromise = null;
 
@@ -2368,6 +2424,7 @@ window.METFS_ENGINE = (function () {
               }
               latestCachedUkmo = cached;
               latestCachedUkmoTs = Date.now();
+              if (forceRefresh) { locTableCache.clear(); skewTCache.clear(); }
               return cached;
             }
           }
@@ -2377,6 +2434,25 @@ window.METFS_ENGINE = (function () {
       return latestCachedUkmo;
     })().finally(() => { ukmoCachePromise = null; });
     return ukmoCachePromise;
+  }
+
+  /** True when the server holds a newer model file. Reads only its first 256 bytes, not all 3 MB. */
+  async function hasNewerForecast() {
+    if (!latestCachedUkmo) return true;
+    const ctl = new AbortController();
+    try {
+      const res = await fetch('data/ukmo_grid.json?t=' + Date.now(), {
+        cache: 'no-store', headers: { Range: 'bytes=0-255' }, signal: ctl.signal
+      });
+      if (!res.ok) return false;
+      const head = new TextDecoder().decode((await res.body.getReader().read()).value);
+      const m = /"updatedEpochSec":(\d+)/.exec(head);
+      return Boolean(m) && +m[1] !== latestCachedUkmo.updatedEpochSec;
+    } catch {
+      return false;
+    } finally {
+      ctl.abort();
+    }
   }
 
   function interpolateUkmoPointHourly(cached, lat, lon) {
@@ -2417,7 +2493,7 @@ window.METFS_ENGINE = (function () {
     return { elevation: elev, hourly };
   }
 
-  // ---- METFS 1 CM: Latest Deterministic 10 km Grid (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
+  // ---- METFS 30 M: Latest Deterministic 10 km Grid (10x12 = 120 pts + 925/850/700/500 hPa + 169h!) ----
   // Priority 1: Pre-synced CDN data/ukmo_grid.json (auto-updated on every 00Z/06Z/12Z/18Z run -> ZERO HTTP 429!)
   // Priority 2: Polite chunked Open-Meteo fallback with retry if CDN cache is missing or stale.
   async function loadForecastData(onProgress, nowData = null) {
@@ -2578,9 +2654,9 @@ window.METFS_ENGINE = (function () {
     if (onProgress) onProgress(1.0);
 
     return {
-      model: 'METFS 1 CM',
+      model: 'METFS 30 M',
       domain: KOCAELI,
-      rows, cols, initEpochSec,
+      rows, cols, initEpochSec, runInitSec,
       times: timesAll.slice(0, maxHours),
       maxHour: maxHours - 1,
       nowRefHour, points: list, elevs,
@@ -2589,13 +2665,14 @@ window.METFS_ENGINE = (function () {
   }
 
   const fcHourCache = new Map();
-  let fcCacheInitSec = -1;
+  let fcCacheOwner = null;
 
   function buildForecastHourGrid(fc, hourIdx) {
     const h = Math.max(0, Math.min(fc.maxHour, hourIdx));
-    if (fc.initEpochSec !== fcCacheInitSec) {
+    // Keyed on the dataset itself: runs from the same day share initEpochSec
+    if (fc !== fcCacheOwner) {
       fcHourCache.clear();
-      fcCacheInitSec = fc.initEpochSec;
+      fcCacheOwner = fc;
     }
     const cachedHour = fcHourCache.get(h);
     if (cachedHour) return cachedHour;
@@ -3513,7 +3590,7 @@ window.METFS_ENGINE = (function () {
   }
 
   // ========================================================================
-  // METFS 1 CM NATIVE 30-MEMBER MULTI-SCENARIO ENSEMBLE MODEL (P01..P30)
+  // METFS 30 M NATIVE 30-MEMBER MULTI-SCENARIO ENSEMBLE MODEL (P01..P30)
   // Stratified 5D Halton/Beasley-Moro initial-condition manifold +
   // Eady baroclinic growth + non-linear Rossby phase dispersion +
   // Clausius-Clapeyron moisture coupling + distinct spectral AR(1) physics +
@@ -3871,7 +3948,7 @@ window.METFS_ENGINE = (function () {
   return {
     KOCAELI, TURKEY, SKEWT_LEVELS, PLACES,
     resolvePlace, sampleGrid, createGridLUT, eval1cmParam, eval1cmAtLUT, evalAtPointSync,
-    chooseDemZoom, prefetchDemForBounds, sampleDemSync, sampleDemRow,
+    resolveDemZoom, prefetchDemForBounds, prefetchDemTiles, loadedDemTiles, demTilesReady, putDemTile, hasNewerForecast, sampleDemSync, sampleDemRow,
     loadNowData, loadForecastData, buildForecastHourGrid, prewarmForecastHours, preloadForecastCache: ensureCachedUkmoGrid, buildNowGrid, buildNowGridAsync,
     buildPointReadout, fetchLocationForecastTable, buildMetfsEnsemble30, buildMetfsEnsemble20, fetchSkewTProfile, computeSkewTSounding,
     calcDewpoint, calcWetBulb, atRk4Moist, atWs, atEsHpa, atTdFromE

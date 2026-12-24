@@ -1,4 +1,4 @@
-const CACHE = 'metfs-web-v42';
+const CACHE = 'metfs-web-v44';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './js/scales.js',
   './js/engine.js',
   './js/renderer.js',
+  './js/render-worker.js',
   './js/app.js'
 ];
 
@@ -34,7 +35,7 @@ self.addEventListener('fetch', e => {
     const cleanKey = new Request(url.origin + url.pathname);
     e.respondWith(
       fetch(e.request, { cache: 'no-store' }).then(res => {
-        if (res && res.ok && (url.pathname.endsWith('now.json') || url.pathname.endsWith('ukmo_grid.json'))) {
+        if (res && res.status === 200 && (url.pathname.endsWith('now.json') || url.pathname.endsWith('ukmo_grid.json'))) {
           const clone = res.clone();
           caches.open(CACHE).then(c => c.put(cleanKey, clone));
         }
