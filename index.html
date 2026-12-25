@@ -57,12 +57,11 @@
   </main>
   <div id="busy-bar" class="busy-bar"></div>
 
-  <!-- 3. Ad ve katmanlar -->
+  <!-- 3. Katmanlar -->
   <header id="top-chrome" class="top-chrome">
     <div class="chip-bar-wrap">
       <button id="chip-arrow-left" class="chip-arrow-btn" aria-label="Önceki katmanlar"><svg class="icon"><use href="#i-left"/></svg></button>
       <div id="chip-scroll" class="chip-scroll">
-        <div class="brand">METFS</div>
         <div id="layer-chips-host" style="display:contents"></div>
       </div>
       <button id="chip-arrow-right" class="chip-arrow-btn" aria-label="Sonraki katmanlar"><svg class="icon"><use href="#i-right"/></svg></button>
@@ -75,8 +74,6 @@
   <aside id="right-fabs" class="right-fabs">
     <button id="fab-settings" class="small-fab" aria-label="Ayarlar" title="Harita ve görünüm ayarları"><svg class="icon"><use href="#i-settings"/></svg></button>
   </aside>
-
-  <aside id="legend-card" class="legend-card hidden"></aside>
 
   <!-- 4. Nokta kartı -->
   <section id="bottom-stack" class="bottom-stack">
@@ -103,6 +100,7 @@
         <button class="dialog-close" data-close aria-label="Kapat"><svg class="icon"><use href="#i-close"/></svg></button>
       </div>
       <div class="dialog-body">
+        <div id="legend-card" class="legend-card"></div>
         <label class="setting-row">
           <span class="setting-texts">
             <span class="setting-title">Rüzgar oklarını göster</span>

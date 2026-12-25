@@ -112,11 +112,9 @@ window.METFS_RENDERER = (function () {
   // ---- Renk göstergesi ----
   function renderLegend(el, paramId) {
     const scale = buildScale(paramId);
-    el.classList.remove('hidden');
-    el.classList.toggle('is-categorical', scale.categories.length > 0);
     if (scale.categories.length) {
       el.innerHTML = `
-        <div class="legend-unit">${scale.unit}</div>
+        <div class="setting-title">Renk göstergesi · ${scale.unit}</div>
         <div class="legend-cat-list">
           ${scale.categories.map(it => `
             <div class="legend-cat-item">
@@ -128,14 +126,12 @@ window.METFS_RENDERER = (function () {
       `;
       return;
     }
-    const colors = [...scale.gradientColors].reverse().map(rgbaCss).join(',');
-    const ticks = scale.ticks.map((v, i) => `<span>${scale.tickLabels ? scale.tickLabels[i] : v}</span>`).reverse().join('');
+    const colors = scale.gradientColors.map(rgbaCss).join(',');
+    const ticks = scale.ticks.map((v, i) => `<span>${scale.tickLabels ? scale.tickLabels[i] : v}</span>`).join('');
     el.innerHTML = `
-      <div class="legend-unit">${scale.unit}</div>
-      <div class="legend-grad-row">
-        <div class="legend-bar" style="background:linear-gradient(to bottom, ${colors});"></div>
-        <div class="legend-ticks">${ticks}</div>
-      </div>
+      <div class="setting-title">Renk göstergesi · ${scale.unit}</div>
+      <div class="legend-bar" style="background:linear-gradient(to right, ${colors});"></div>
+      <div class="legend-ticks">${ticks}</div>
     `;
   }
 

@@ -32,7 +32,6 @@
   --outline: #74777F;
   --outline-variant: #C4C6D0;
   --error: #BA1A1A;
-  --now-teal: #00897B;
   --scrim: rgba(0, 0, 0, 0.38);
 
   --shadow-2: 0 2px 6px rgba(0, 0, 0, 0.14);
@@ -89,7 +88,7 @@ button, input {
 
 .hidden { display: none !important; }
 /* İlk harita gelene kadar menüler görünmez ama yerleşimleri hazırdır */
-.waiting :is(.top-chrome, .right-fabs, .legend-card, .bottom-stack) { visibility: hidden; }
+.waiting :is(.top-chrome, .right-fabs, .bottom-stack) { visibility: hidden; }
 .icon { display: block; width: 1em; height: 1em; font-size: 24px; fill: currentColor; flex-shrink: 0; }
 
 /* ==========================================================================
@@ -204,21 +203,6 @@ button, input {
 }
 .chip-scroll::-webkit-scrollbar { display: none; }
 
-.brand {
-  display: inline-flex;
-  align-items: center;
-  padding: 8px 12px;
-  border-radius: 14px;
-  background: var(--now-teal);
-  color: #FFFFFF;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 20px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  box-shadow: var(--shadow-3);
-}
-
 .layer-chip {
   height: 36px;
   padding: 0 14px;
@@ -310,50 +294,24 @@ html.dark-theme .layer-chip.selected { border-color: rgba(168, 199, 250, 0.5); }
 .small-fab:active { transform: scale(0.94); }
 .small-fab .icon { font-size: 22px; }
 
-.legend-card {
-  position: fixed;
-  left: 12px;
-  top: 50%;
-  transform: translateY(calc(-50% - 45px));
-  background: var(--surface-94);
-  border-radius: 16px;
-  box-shadow: var(--shadow-3);
-  z-index: 600;
-  padding: 8px;
-}
-.legend-unit {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--primary);
-  text-align: center;
-  margin-bottom: 6px;
-  line-height: 14px;
-}
-.legend-grad-row {
-  display: flex;
-  align-items: stretch;
-  height: 148px;
-  gap: 6px;
-}
+.legend-card { padding: 4px 0 10px; }
 .legend-bar {
-  width: 12px;
-  border-radius: 6px;
-  flex-shrink: 0;
+  height: 14px;
+  margin: 8px 0 4px;
+  border-radius: 7px;
 }
 .legend-ticks {
   display: flex;
-  flex-direction: column;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--on-surface);
-  line-height: 12px;
 }
 .legend-cat-list {
   display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 1px 2px;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 8px;
 }
 .legend-cat-item {
   display: flex;
@@ -370,39 +328,6 @@ html.dark-theme .layer-chip.selected { border-color: rgba(168, 199, 250, 0.5); }
   border-radius: 3px;
   border: 0.6px solid rgba(116, 119, 127, 0.4);
   flex-shrink: 0;
-}
-
-/* Yağış tipi göstergesi geniş ekranda altta yatay durur */
-@media (min-width: 769px) {
-  .legend-card.is-categorical {
-    left: 50%;
-    top: auto;
-    bottom: 16px;
-    transform: translateX(-50%);
-    padding: 8px 14px;
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    max-width: calc(100vw - 32px);
-  }
-  .legend-card.is-categorical .legend-unit {
-    margin-bottom: 0;
-    padding-right: 10px;
-    border-right: 1px solid var(--outline-variant);
-    white-space: nowrap;
-  }
-  .legend-card.is-categorical .legend-cat-list {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    padding: 0;
-  }
-  .legend-card.is-categorical .legend-cat-item {
-    white-space: nowrap;
-    font-size: 11.5px;
-  }
-  body.point-open .legend-card.is-categorical { display: none; }
 }
 
 /* ==========================================================================
@@ -780,12 +705,6 @@ input[type="checkbox"].m3-switch:checked::after {
   .chip-bar-wrap { padding: 0; }
   .chip-scroll { gap: 6px; padding: 2px 10px 4px; }
   .chip-arrow-btn.visible { display: none; }
-  .brand {
-    height: 34px;
-    padding: 0 9px 0 10px;
-    font-size: 12.5px;
-    border-radius: 12px;
-  }
   .layer-chip {
     height: 34px;
     padding: 0 11px;
@@ -801,29 +720,6 @@ input[type="checkbox"].m3-switch:checked::after {
   .right-fabs { right: 8px; }
   .small-fab { width: 42px; height: 42px; }
 
-  .legend-card:not(.is-categorical) { left: 8px; padding: 6px; }
-  .legend-grad-row { height: 114px; }
-  .legend-bar { width: 10px; }
-  .legend-ticks { font-size: 10px; }
-  .legend-card.is-categorical {
-    inset: auto 10px calc(10px + env(safe-area-inset-bottom, 0px));
-    transform: none;
-    padding: 7px 10px;
-    border-radius: 14px;
-  }
-  .legend-card.is-categorical .legend-unit {
-    text-align: left;
-    margin-bottom: 4px;
-    font-size: 10.5px;
-  }
-  .legend-card.is-categorical .legend-cat-list {
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 5px 10px;
-    padding: 0;
-  }
-  .legend-card.is-categorical .legend-cat-item { font-size: 10.5px; }
-  body.point-open .legend-card,
   body.point-open .right-fabs { display: none; }
 
   .bottom-stack {

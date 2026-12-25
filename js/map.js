@@ -540,16 +540,17 @@ window.METFS_MAP = (function () {
       for (const [t, c] of tiles) {
         for (let k = 0; k < c.wind.length; k += 2) {
           const u = c.uv[k], v = c.uv[k + 1], spd = Math.hypot(u, v), gx = t.x * TILE + c.wind[k], gy = t.y * TILE + c.wind[k + 1];
-          if (!(spd >= 1.5) || (ui.values && near(gx) < 22 * r && near(gy) < 14 * r)) continue; // yazının altına ok konmaz
-          const ux = u / spd, uy = -v / spd, len = clamp(7 + spd * 0.22, 8, 18) * 0.5 * r, x = gx - f.x0 * TILE, y = gy - f.y0 * TILE, a = 4.5 * r, b = 3.5 * r;
+          if (!(spd >= 1.5) || (ui.values && near(gx) < 25 * r && near(gy) < 17 * r)) continue; // yazının altına ok konmaz
+          const ux = u / spd, uy = -v / spd, len = clamp(15 + spd * 0.2, 16, 24) * 0.5 * r, x = gx - f.x0 * TILE, y = gy - f.y0 * TILE, a = 8 * r, b = 5 * r;
           const x1 = x + ux * len, y1 = y + uy * len;
-          g.moveTo(x - ux * len, y - uy * len); g.lineTo(x1, y1);
-          g.moveTo(x1 - ux * a - uy * b, y1 - uy * a + ux * b); g.lineTo(x1, y1); g.lineTo(x1 - ux * a + uy * b, y1 - uy * a - ux * b);
+          const x2 = x1 - ux * a, y2 = y1 - uy * a; // uçta dolu üçgen
+          g.moveTo(x - ux * len, y - uy * len); g.lineTo(x2, y2);
+          g.moveTo(x1, y1); g.lineTo(x2 - uy * b, y2 + ux * b); g.lineTo(x2 + uy * b, y2 - ux * b); g.closePath();
         }
       }
       g.lineCap = g.lineJoin = 'round';
-      g.strokeStyle = 'rgba(10, 16, 26, 0.82)'; g.lineWidth = 2.8 * r; g.stroke();
-      g.strokeStyle = 'rgba(242, 247, 255, 0.96)'; g.lineWidth = 1.45 * r; g.stroke();
+      g.strokeStyle = 'rgba(6, 10, 18, 0.95)'; g.lineWidth = 5 * r; g.stroke();
+      g.strokeStyle = g.fillStyle = '#FFFFFF'; g.lineWidth = 2.2 * r; g.stroke(); g.fill();
     }
     if (ui.values) {
       for (const [t, c] of tiles) {
