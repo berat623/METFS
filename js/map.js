@@ -295,10 +295,11 @@ window.METFS_MAP = (function () {
   }
 
   // Ok ve yazılar dünyaya sabit bir ızgarada durur: kaydırınca haritayla birlikte gider
-  const LABEL_STEP = PHONE ? 76 : 68, ARROW_STEP = PHONE ? 54 : 40;
-  function anchors(t, step) {
-    const out = [], X = t.x * TILE, Y = t.y * TILE, first = o => Math.ceil(o / step - 0.5);
-    for (let m = first(Y); (m + 0.5) * step < Y + TILE; m++) for (let k = first(X); (k + 0.5) * step < X + TILE; k++) out.push(Math.floor((k + 0.5) * step) - X, Math.floor((m + 0.5) * step) - Y);
+  const LABEL_STEP = PHONE ? 76 : 68, ARROW_STEP = PHONE ? 46 : 42;
+  /** Oklar değer satırlarının tam arasındaki satırlara dizilir (shift = 0): yazıyla çakışmaz, hiçbiri atlanmaz. */
+  function anchors(t, sx, sy, shift) {
+    const out = [], X = t.x * TILE, Y = t.y * TILE, first = (o, step, s) => Math.ceil(o / step - s);
+    for (let m = first(Y, sy, shift); (m + shift) * sy < Y + TILE; m++) for (let k = first(X, sx, 0.5); (k + 0.5) * sx < X + TILE; k++) out.push(Math.floor((k + 0.5) * sx) - X, Math.floor((m + shift) * sy) - Y);
     return out.map(v => clamp(v, 0, TILE - 1));
   }
 
@@ -354,7 +355,7 @@ window.METFS_MAP = (function () {
   }
 
   function render(w, { key, content, f, t, win }) {
-    const labels = content !== RELIEF, at = labels ? anchors(t, LABEL_STEP * f.ratio) : [], wind = labels ? anchors(t, ARROW_STEP * f.ratio) : [];
+    const labels = content !== RELIEF, at = labels ? anchors(t, LABEL_STEP * f.ratio, LABEL_STEP * f.ratio, 0.5) : [], wind = labels ? anchors(t, ARROW_STEP * f.ratio, LABEL_STEP * f.ratio, 0) : [];
     w.tiles++;
     busyKeys.add(key);
     call(w, 'tile', { req: { isNow: content.mode === 'now', hour: content.hour, param: content.param, S: f.S, ox: t.x * TILE, oy: t.y * TILE, w: TILE, h: TILE, win: win(), at, wind } }).then(r => {
@@ -534,13 +535,12 @@ window.METFS_MAP = (function () {
     tiles = tiles.filter(t => !decor.done.has(`${t.x},${t.y}`)).map(t => { decor.done.set(`${t.x},${t.y}`, t.key); return [t, cache.get(t.key)]; });
     place();
     const g = decor.ctx, r = f.ratio;
-    const half = LABEL_STEP * r * 0.5, near = v => { const m = (((v - half) % (half * 2)) + half * 2) % (half * 2); return Math.min(m, half * 2 - m); };
     if (ui.arrows) {
       g.beginPath();
       for (const [t, c] of tiles) {
         for (let k = 0; k < c.wind.length; k += 2) {
           const u = c.uv[k], v = c.uv[k + 1], spd = Math.hypot(u, v), gx = t.x * TILE + c.wind[k], gy = t.y * TILE + c.wind[k + 1];
-          if (!(spd >= 1.5) || (ui.values && near(gx) < 25 * r && near(gy) < 17 * r)) continue; // yazının altına ok konmaz
+          if (!(spd > 0.01)) continue; // yalnızca verisi olmayan yer; sakin havada kısa ok çizilir
           const ux = u / spd, uy = -v / spd, len = clamp(15 + spd * 0.2, 16, 24) * 0.5 * r, x = gx - f.x0 * TILE, y = gy - f.y0 * TILE, a = 8 * r, b = 5 * r;
           const x1 = x + ux * len, y1 = y + uy * len;
           const x2 = x1 - ux * a, y2 = y1 - uy * a; // uçta dolu üçgen

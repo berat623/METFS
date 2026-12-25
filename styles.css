@@ -656,12 +656,6 @@ input[type="range"].m3-slider::-moz-range-thumb {
   color: var(--on-surface-variant);
   line-height: 1.4;
 }
-.sources {
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--on-surface-variant);
-}
-.sources a { color: var(--primary); }
 @media (hover: none) { .mouse-only { display: none; } }
 
 input[type="checkbox"].m3-switch {

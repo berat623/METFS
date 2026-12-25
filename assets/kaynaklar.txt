@@ -1,0 +1,4 @@
+Harita: © OpenStreetMap katkıcıları (https://www.openstreetmap.org/copyright)
+Gözlem ve radar: MGM, METAR, WeatherXM, Sensor.Community, Open-Meteo
+Arazi (Marmara, 30 m): produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved
+Arazi (diğer bölgeler): AWS Terrain Tiles
