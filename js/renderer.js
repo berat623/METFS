@@ -149,30 +149,21 @@ window.METFS_RENDERER = (function () {
       row([
         metric('Bulut', `${Math.round(v.CLOUD_COVER)}%`),
         metric('Rüzgar ' + compassTr(pt.windDir), `${v.WIND_SPEED.toFixed(1)} km/h`),
-        state.isNow ? metric('Görüş', visText) : metric('Yağış', `${v.PRECIPITATION.toFixed(1)} mm/s`),
+        metric('Görüş', visText),
         metric('Tip', PrecipTypeCode.labelTr(v.PRECIP_TYPE))
       ])
     ];
-    if (state.isNow) {
-      if (state.selectedParameter === 'RADAR' || v.RADAR >= 5) {
-        rows.push(row([metric('Radar', v.RADAR >= 5 ? `${Math.round(v.RADAR)} dBZ` : '—'), metric('Görüş', visText)], 'cols-2'));
-      }
-      rows.push(
-        row([metric('Islak Term.', temp(v.WET_BULB)), metric('Basınç', `${v.PRESSURE.toFixed(1)} hPa`), metric('Hamle', `${Math.round(pt.gust)} km/h`)], 'cols-3'),
-        row([
-          metric('Bulut tabanı', v.CLOUD_BASE < 0 ? 'Bulut yok' : `${Math.round(v.CLOUD_BASE / 10) * 10} m`),
-          metric('Donma sev.', `${Math.round(v.FREEZING_LEVEL / 50) * 50} m`),
-          metric('Yağış 24 sa', `${v.RAIN_24H.toFixed(1)} mm`)
-        ], 'cols-3')
-      );
-    } else {
-      if (['SNOW_1H', 'SNOW_ACCUM'].includes(state.selectedParameter) || v.SNOW_1H >= 0.05 || v.SNOW_ACCUM >= 0.1) {
-        rows.push(row([metric('Kar Yağışı', `${v.SNOW_1H.toFixed(1)} cm/s`), metric('Kar Birikimi', `${v.SNOW_ACCUM.toFixed(1)} cm`)], 'cols-2'));
-      }
-      if (['LIGHTNING', 'FOG'].includes(state.selectedParameter) || v.LIGHTNING >= 0.01 || v.FOG < 5000) {
-        rows.push(row([metric('Gökgürültüsü', v.LIGHTNING < 0.01 ? 'Yok' : `${v.LIGHTNING.toFixed(2)} fl/km²/s`), metric('Görüş', visText)], 'cols-2'));
-      }
+    if (state.selectedParameter === 'RADAR' || v.RADAR >= 5) {
+      rows.push(row([metric('Radar', v.RADAR >= 5 ? `${Math.round(v.RADAR)} dBZ` : '—'), metric('Görüş', visText)], 'cols-2'));
     }
+    rows.push(
+      row([metric('Islak Term.', temp(v.WET_BULB)), metric('Basınç', `${v.PRESSURE.toFixed(1)} hPa`), metric('Hamle', `${Math.round(pt.gust)} km/h`)], 'cols-3'),
+      row([
+        metric('Bulut tabanı', v.CLOUD_BASE < 0 ? 'Bulut yok' : `${Math.round(v.CLOUD_BASE / 10) * 10} m`),
+        metric('Donma sev.', `${Math.round(v.FREEZING_LEVEL / 50) * 50} m`),
+        metric('Yağış 24 sa', `${v.RAIN_24H.toFixed(1)} mm`)
+      ], 'cols-3')
+    );
 
     el.innerHTML = `
       <div class="sheet-handle"></div>

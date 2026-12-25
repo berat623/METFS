@@ -1,7 +1,7 @@
 {
-  "name": "METFS 30 M — METFS NOW",
+  "name": "METFS",
   "short_name": "METFS",
-  "description": "METFS NOW canlı gözlem haritası ve METFS 30 M yüksek çözünürlüklü hava tahmini",
+  "description": "Türkiye canlı hava gözlem haritası",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#111318",

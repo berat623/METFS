@@ -1,5 +1,5 @@
 /* ==========================================================================
-   METFS NOW & METFS 30 M — ortak tanımlar: parametreler, yağış tipleri,
+   METFS — ortak tanımlar: parametreler, yağış tipleri,
    alan sınırları ve renk ölçekleri. Sayfa da çizim işçileri de bunu yükler.
    ========================================================================== */
 
@@ -29,9 +29,9 @@ self.METFS_SCALES = (function () {
     }
   };
 
-  // METFS 30 M modelinin alanı
-  const KOCAELI = { LAT_MIN: 39.55, LAT_MAX: 41.25, LON_MIN: 28.05, LON_MAX: 30.40, CENTER_LAT: 40.765, CENTER_LON: 29.850 };
-  // METFS NOW canlı analizinin alanı
+  // Haritanın açıldığı yer
+  const KOCAELI = { CENTER_LAT: 40.765, CENTER_LON: 29.850 };
+  // Canlı analizinin alanı
   const TURKEY = { LAT_MIN: 35.6, LAT_MAX: 42.3, LON_MIN: 25.7, LON_MAX: 44.9 };
 
   const PARAMS = {
@@ -56,11 +56,6 @@ self.METFS_SCALES = (function () {
     SST:            { label: 'Deniz Suyu Sıc.' },
     VISIBILITY:     { label: 'Görüş Mesafesi' }
   };
-
-  const METFS_LAYERS = [
-    'TEMPERATURE', 'FEELS_LIKE', 'DEWPOINT', 'HUMIDITY', 'CLOUD_COVER', 'WIND_SPEED',
-    'PRESSURE', 'PRECIPITATION', 'PRECIP_TYPE', 'SNOW_1H', 'SNOW_ACCUM', 'LIGHTNING', 'FOG'
-  ];
 
   const NOW_LAYERS = [
     'TEMPERATURE', 'FEELS_LIKE', 'WET_BULB', 'DEWPOINT', 'HUMIDITY', 'WIND_SPEED',
@@ -211,5 +206,5 @@ self.METFS_SCALES = (function () {
     }
   }
 
-  return { PARAMS, METFS_LAYERS, NOW_LAYERS, PrecipTypeCode, KOCAELI, TURKEY, build, rgbaCss };
+  return { PARAMS, NOW_LAYERS, PrecipTypeCode, KOCAELI, TURKEY, build, rgbaCss };
 })();

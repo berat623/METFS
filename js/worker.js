@@ -1,5 +1,5 @@
 /* ==========================================================================
-   İşçi: sayfayı hiç bekletmeden yapılan ağır işler (canlı analiz, model ve
+   İşçi: sayfayı hiç bekletmeden yapılan ağır işler (canlı analiz,
    arazi açma, radar görüntüsü çözme, karo çizme). Tarayıcıda Worker yoksa sayfa
    aynı dosyayı yükler ve METFS_HANDLE'ı kendisi çağırır.
    ========================================================================== */
@@ -18,7 +18,7 @@ self.METFS_HANDLE = (function () {
   }
 
   /**
-   * İçeriği değişmeyen dosyalar (30 m arazi, bir model koşusu) cihazda saklanır ve bir daha indirilmez.
+   * İçeriği değişmeyen dosyalar (30 m arazi) cihazda saklanır ve bir daha indirilmez.
    * GitHub Pages 5 dakikada bir bütün dosyaların kimliğini yenilediği için tarayıcının kendi önbelleği buna yetmez.
    */
   const openStore = async name => (self.caches ? caches.open(name).catch(() => null) : null); // gizli sekmede depo olmayabilir
@@ -28,38 +28,6 @@ self.METFS_HANDLE = (function () {
     const data = await bytes(url), out = unpack(data);
     if (store) store.put(url, new Response(data)).catch(() => {});
     return out;
-  }
-
-  /** Güncel model koşusu: önce 24 baytlık başlık sorulur, dosya yalnızca yeni koşu geldiyse iner. */
-  async function modelFile(url) {
-    const store = await openStore('metfs-model'), old = store ? await store.keys() : [];
-    const head = await commands.modelHead({ url }).then(r => r[0], () => null);
-    if (!head) { // çevrimdışı: en son indirilen koşu
-      if (!old.length) throw new Error('Model dosyası alınamadı');
-      return C.unpackUkmo(new Uint8Array(await (await store.match(old[0])).arrayBuffer()));
-    }
-    const key = `${url}?v=${head.updatedEpochSec}`, u = await stored(store, key, C.unpackUkmo);
-    for (const k of old) if (k.url !== key) store.delete(k);
-    return u;
-  }
-
-  /** Kendi dosyamıza ulaşılamazsa aynı alanlar 7×9 noktada doğrudan Open-Meteo'dan okunur. */
-  async function openMeteoModel() {
-    const rows = 7, cols = 9, N = rows * cols, d = self.METFS_SCALES.KOCAELI, pts = [], list = [], v = {};
-    for (let k = 0; k < N; k++) {
-      pts.push([d.LAT_MAX - (Math.floor(k / cols) / (rows - 1)) * (d.LAT_MAX - d.LAT_MIN), d.LON_MIN + ((k % cols) / (cols - 1)) * (d.LON_MAX - d.LON_MIN)].map(x => x.toFixed(3)));
-    }
-    for (const part of [pts.slice(0, 32), pts.slice(32)]) {
-      const url = `https://api.open-meteo.com/v1/forecast?latitude=${part.map(p => p[0])}&longitude=${part.map(p => p[1])}&hourly=${C.UKMO_VARS}` +
-        '&models=ukmo_global_deterministic_10km&forecast_days=8&timezone=UTC&timeformat=unixtime';
-      list.push(...JSON.parse(new TextDecoder().decode(await bytes(url))));
-    }
-    const time = list[0].hourly.time, hours = Math.min(169, time.length);
-    for (const name of C.UKMO_VARS) {
-      const a = v[name] = new Float32Array(hours * N);
-      list.forEach((p, n) => { for (let h = 0; h < hours; h++) a[h * N + n] = p.hourly[name][h] ?? NaN; });
-    }
-    return { rows, cols, hours, t0: time[0], runInitSec: 0, runAvailSec: 0, updatedEpochSec: 0, elev: Float32Array.from(list, p => p.elevation || 0), v };
   }
 
   const commands = {
@@ -75,18 +43,6 @@ self.METFS_HANDLE = (function () {
       return [r, buffers(r.f)];
     },
     now({ data, epochSec }) { E.setNow(data, epochSec); },
-
-    /** Model koşusu → alanlar + başlangıç sapması + kar örtüsü. */
-    async model({ url, nowSec }) {
-      const u = await modelFile(url).catch(openMeteoModel), t = u.v.temperature_2m, N = u.rows * u.cols;
-      while (u.hours > 24 && Number.isNaN(t[(u.hours - 1) * N])) u.hours--;
-      const nowRef = Math.max(0, Math.min(u.hours - 1, Math.floor((nowSec - u.t0) / 3600)));
-      const d = E.deriveForecast(u, nowRef);
-      return [{ u, nowRef, ...d }, [...buffers(u), ...buffers(u.v), ...buffers(d)]];
-    },
-    forecast({ data }) { E.setForecast(data); },
-    /** Yalnızca dosya başlığı (24 bayt) okunur: yeni koşu gelmiş mi? */
-    async modelHead({ url }) { return [C.ukmoHead(await bytes(`${url}?t=${Date.now()}`, { cache: 'no-store', headers: { Range: 'bytes=0-23' } }))]; },
 
     async radar({ url, rgba, w, h }) {
       if (!rgba) {

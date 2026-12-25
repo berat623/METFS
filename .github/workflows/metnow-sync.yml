@@ -1,11 +1,11 @@
-name: METFS NOW Canlı Gözlem Senkronizasyonu
+name: METFS Canlı Gözlem Senkronizasyonu
 
 # GitHub'ın `*/5` cron zamanlayıcısı güvenilir değil (çalışmalar saatlerce atlanabiliyor).
 # Bu yüzden iş kendi içinde her 5 dakikada bir (saat :00, :05, :10 ...) veriyi günceller,
 # ~5 saat 45 dk sonra kendini workflow_dispatch ile yeniden başlatır ve zincir 7/24 sürer.
 # Cron yalnızca zincir bir sebeple koparsa yeniden başlatmak için yedek olarak duruyor.
 #
-# Canlı veri (data/now.bin, data/ukmo.bin, data/radar/ ...) main'e commit'lenmez: depo geçmişi şişmesin diye
+# Canlı veri (data/now.bin, data/radar/ ...) main'e commit'lenmez: depo geçmişi şişmesin diye
 # her seferinde üzerine yazılan tek commit'lik `data` dalına force-push edilir.
 # Site yayını (pages.yml) main'deki kod + data dalındaki son veriyi birleştirir.
 
@@ -58,7 +58,7 @@ jobs:
         run: |
           set +e  # tek bir tur hata verse de döngü sürsün
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name "METFS NOW Sync"
+          git config --local user.name "METFS Sync"
           WF=.github/workflows/metnow-sync.yml
           WF_HASH=$(git hash-object "$WF")
           END=$(( $(date +%s) + LOOP_MINUTES * 60 ))
@@ -86,10 +86,10 @@ jobs:
 
             timeout 200 python scripts/metnow-sync.py || echo "Senkron betiği hata verdi, sonraki turda tekrar denenecek."
 
-            # Site verileri (now.bin, now.json, places.json, ukmo.bin, radar/) + sonraki turun belleği (station_bias, pws_*) -> tek commit'lik `data` dalı
+            # Site verileri (now.bin, now.json, places.json, radar/) + sonraki turun belleği (station_bias, pws_*) -> tek commit'lik `data` dalı
             if [ -f data/now.json ]; then
               rm -f "$IDX"
-              for p in data/now.json data/now.bin data/places.json data/station_bias.json data/pws_elev_cache.json data/pws_wxm_cache.json data/ukmo.bin data/radar; do
+              for p in data/now.json data/now.bin data/places.json data/station_bias.json data/pws_elev_cache.json data/pws_wxm_cache.json data/radar; do
                 [ -e "$p" ] && GIT_INDEX_FILE="$IDX" git add -f "$p"
               done
               TREE=$(GIT_INDEX_FILE="$IDX" git write-tree)

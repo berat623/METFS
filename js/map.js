@@ -5,7 +5,7 @@
    ========================================================================== */
 
 window.METFS_MAP = (function () {
-  const { build: buildScale, KOCAELI, TURKEY, METFS_LAYERS, NOW_LAYERS } = window.METFS_SCALES;
+  const { build: buildScale, TURKEY, NOW_LAYERS } = window.METFS_SCALES;
   const Engine = window.METFS_ENGINE, TILE = Engine.TILE;
   const SELF = document.currentScript.src, script = name => new URL(name + new URL(SELF).search, SELF).href; // aynı sürüm klasöründen
   const PHONE = matchMedia('(pointer: coarse)').matches || innerWidth <= 768;
@@ -189,11 +189,11 @@ window.METFS_MAP = (function () {
   }
 
   // ========================================================================
-  // VERİ: canlı analiz, model, radar
+  // VERİ: canlı analiz, radar
   // ========================================================================
   const RADAR_PARAMS = new Set(['RADAR', 'PRECIP_TYPE', 'FOG', 'VISIBILITY']);
-  const version = { now: 0, model: 0, radar: 0 }; // değişince eski karolar kendiliğinden geçersizleşir
-  const hasData = { now: false, model: false };
+  const version = { now: 0, radar: 0 }; // değişince eski karolar kendiliğinden geçersizleşir
+  const hasData = { now: false };
   let radarSites = [], radarEpoch = 0, radarUsed = false;
   const radarState = new Map(); // site → { epoch, done }
 
@@ -216,18 +216,6 @@ window.METFS_MAP = (function () {
     requestUpdate();
     return meta;
   }
-
-  /** Güncel model koşusunu yükler → { hours, t0, nowRef, runInitSec, updatedEpochSec } */
-  async function setModel(url) {
-    const data = await call(freest(), 'model', { url: abs(url), nowSec: Math.floor(Date.now() / 1000) });
-    Engine.setForecast(data);
-    broadcast({ cmd: 'forecast', data });
-    version.model++; hasData.model = true;
-    forget('model|');
-    const { hours, t0, runInitSec, updatedEpochSec } = data.u;
-    return { hours, t0, runInitSec, updatedEpochSec, nowRef: data.nowRef };
-  }
-  const modelHead = url => call(freest(), 'modelHead', { url: abs(url) });
 
   /** Eski tarayıcılarda (işçide OffscreenCanvas yok) radar resminin pikselleri sayfada çıkarılır. */
   async function radarPixels(url) {
@@ -271,12 +259,12 @@ window.METFS_MAP = (function () {
   const cache = new Map();   // karo anahtarı → { idx, vals, uv, at, wind }
   const busyKeys = new Set();
   let map, ui, front, back, decor; // görünen tuval, hazırlanan tuval, ok ve yazı tuvali
-  let target = null, nextHour = null, pending = null, shown = null, zooming = null;
+  let target = null, pending = null, shown = null, zooming = null;
   let queue = [], idle = [], updateRaf = 0, paintRaf = 0, preloadTimer = 0, busySince = 0, busyShown = false;
   let prepared = '', moving = false; // son hazırlanan görünüm; harita şu an hareket ediyor mu
   const image = new ImageData(TILE, TILE), pixels = new Uint32Array(image.data.buffer);
 
-  const RELIEF = { mode: 'arazi', param: 'RELIEF', hour: 0 }; // katmandan ve saatten bağımsız: konum başına bir kez çizilir
+  const RELIEF = { mode: 'arazi', param: 'RELIEF', hour: 0 }; // katmandan bağımsız: konum başına bir kez çizilir
   const contentKey = c => `${c.mode}|${c.param}|${c.hour}|${version[c.mode]}${c.mode === 'now' && RADAR_PARAMS.has(c.param) ? '.' + version.radar : ''}`;
   const tileKey = (content, f, t, level) => `${content}|${f.S}|${t.x},${t.y}|${level}`;
 
@@ -285,7 +273,7 @@ window.METFS_MAP = (function () {
     const vx = (c.x - size.x / 2) * ratio, vy = (c.y - size.y / 2) * ratio, vw = size.x * ratio, vh = size.y * ratio;
     // Görünümün her yanında en az bir karoluk pay: kaydırınca hazır harita gelir
     const nx = Math.ceil(vw / TILE) + 3, ny = Math.ceil(vh / TILE) + 3, x0 = Math.floor(vx / TILE) - 1, y0 = Math.floor(vy / TILE) - 1;
-    const d = content.mode === 'now' ? TURKEY : KOCAELI;
+    const d = TURKEY;
     const dx0 = ((d.LON_MIN + 180) / 360) * S, dx1 = ((d.LON_MAX + 180) / 360) * S, dy0 = mercY(d.LAT_MAX) * S, dy1 = mercY(d.LAT_MIN) * S;
     const tiles = [];
     for (let y = y0; y < y0 + ny; y++) for (let x = x0; x < x0 + nx; x++) {
@@ -484,7 +472,6 @@ window.METFS_MAP = (function () {
     drawDecorSoon();
     ui.onCommit(f.content);
     if (first) requestUpdate(); // ilk harita ekranda: şimdi ince arazi istenir
-    if (nextHour !== null) { const h = nextHour; nextHour = null; show({ ...target, hour: h }); }
     if (!more) pump();
   }
 
@@ -578,32 +565,21 @@ window.METFS_MAP = (function () {
   }
 
   // ========================================================================
-  // ÖNCEDEN YÜKLEME: harita boştayken komşu saatler ve diğer katmanlar hazırlanır
+  // ÖNCEDEN YÜKLEME: harita boştayken diğer katmanlar hazırlanır
   // ========================================================================
   function afterRender() {
     if (preloadTimer || !shown || pending !== shown) return;
-    ui.onIdle();
     if (shown.tiles.some(t => !t.out && cache.has(t.key) && decor.done.get(`${t.x},${t.y}`) !== t.key)) drawDecorSoon();
     preloadTimer = setTimeout(() => { preloadTimer = 0; if (!moving && !queue.length && !idle.length && !busyKeys.size && !document.hidden) preload(); }, 250);
   }
 
   function preload() {
-    const f = shown, { mode, param, hour } = f.content, sign = `${f.key}|${f.S}|${f.x0},${f.y0}|${hasData.model}|${version.radar}`;
+    const f = shown, { mode, param } = f.content, sign = `${f.key}|${f.S}|${f.x0},${f.y0}|${version.radar}`;
     if (sign === prepared || !f.tiles.some(t => t.vis && !t.out)) return;
     prepared = sign;
-    const list = [];
-    if (mode === 'model') {
-      const other = METFS_LAYERS.filter(p => p !== param);
-      const hours = (ui.playing ? [3, 6, 9] : PHONE ? [1, 2, 3, -1] : [1, 2, 3, -1, 4, 5, 6, -2, 9, 12]).map(d => hour + d).filter(h => h >= 0 && h < ui.hours);
-      hours.slice(0, 3).forEach(h => list.push({ mode, param, hour: h }));
-      if (!ui.playing) other.slice(0, PHONE ? 3 : 99).forEach(p => list.push({ mode, param: p, hour }));
-      hours.slice(3).forEach(h => list.push({ mode, param, hour: h }));
-    } else {
-      // Radar resimleri telefonda yalnız gerekince iner; PC'de bir kez hazırlanır, radar kullanıldıysa güncel tutulur
-      const radar = !PHONE && (radarUsed || !radarState.size) && ensureRadars(viewBox());
-      NOW_LAYERS.filter(p => p !== param && (radar || !RADAR_PARAMS.has(p))).slice(0, PHONE ? 4 : 99).forEach(p => list.push({ mode, param: p, hour: 0 }));
-      if (hasData.model) list.push({ mode: 'model', param: 'TEMPERATURE', hour: ui.hourNow });
-    }
+    // Radar resimleri telefonda yalnız gerekince iner; PC'de bir kez hazırlanır, radar kullanıldıysa güncel tutulur
+    const radar = !PHONE && (radarUsed || !radarState.size) && ensureRadars(viewBox());
+    const list = NOW_LAYERS.filter(p => p !== param && (radar || !RADAR_PARAMS.has(p))).slice(0, PHONE ? 6 : 99).map(p => ({ mode, param: p, hour: 0 }));
     // Ekrandaki haritanın karoları (kabartma ve kenar payı dahil) depoda kalır, artan yere görünen alan kadar harita sığdırılır
     const inside = f.tiles.filter(t => !t.out), room = (CACHE_LIMIT * 0.9 - inside.length * 2) / inside.filter(t => t.vis).length;
     idle = list.slice(0, Math.max(0, Math.floor(room))).flatMap(content => {
@@ -679,22 +655,15 @@ window.METFS_MAP = (function () {
   // ========================================================================
   // DIŞ ARAYÜZ
   // ========================================================================
-  /** İçeriği gösterir; view verilirse (uçuş canlandırması) varılacak görünüm şimdiden çizilir. */
-  function show(content, view) {
-    // Saat kaydırıcısı hızlı sürüklenirken başlayan kare bitirilir, sonra en son saate atlanır
-    const running = pending && shown && pending.key !== shown.key && pending.key === contentKey(pending.content) && pending.content.mode === 'model' && content.mode === 'model' && pending.content.param === content.param;
-    if (running && content.hour !== pending.content.hour) { nextHour = content.hour; return; }
-    nextHour = null;
-    if (view) zooming = view;
+  function show(content) {
     target = { ...content };
     requestUpdate();
   }
 
   function create(leafletMap, options) {
     map = leafletMap;
-    ui = { opacity: 0.76, arrows: true, values: true, relief: true, playing: false, hours: 0, hourNow: 0, ...options };
+    ui = { opacity: 0.76, arrows: true, values: true, relief: true, ...options };
     new DarkTiles({ maxNativeZoom: 18, maxZoom: 20, keepBuffer: PHONE ? 2 : 3, updateWhenIdle: PHONE, updateWhenZooming: false }).on('tileunload', e => e.tile.stop()).addTo(map);
-    L.rectangle([[KOCAELI.LAT_MIN, KOCAELI.LON_MIN], [KOCAELI.LAT_MAX, KOCAELI.LON_MAX]], { className: 'model-outline', interactive: false, fill: false, weight: 1.4, color: '#8AB4F8', opacity: 0.53 }).addTo(map);
 
     const pane = map.createPane('weather');
     const layer = name => { const el = L.DomUtil.create('canvas', 'leaflet-zoom-animated ' + name, pane); return { el, ctx: el.getContext('2d'), f: null, done: new Map() }; };
@@ -703,7 +672,6 @@ window.METFS_MAP = (function () {
 
     map.on('movestart', () => { moving = true; });
     map.on('moveend', () => { moving = false; });
-    map.on('click', () => { if (zooming && !map._animatingZoom) map.fire('zoomend').fire('moveend'); }); // dokunuşla kesilen uçuşta Leaflet bitiş olayı göndermez
     map.on('zoomstart', () => { decor.el.style.opacity = 0; });
     map.on('zoomanim', e => { zooming = { center: e.center, zoom: e.zoom }; place(e.center, e.zoom); update(); });
     map.on('zoom', () => { if (!map._animatingZoom) place(map.getCenter(), map.getZoom()); });
@@ -725,7 +693,7 @@ window.METFS_MAP = (function () {
   const evalPoint = (content, lat, lon, params) => Engine.evalPoint({ isNow: content.mode === 'now', hour: content.hour, lat, lon, win: pointWindow(lat, lon), params });
 
   return {
-    PHONE, create, show, setNow, setModel, modelHead, evalPoint, loadPointTerrain, ensureRadars, radarsReady,
+    PHONE, create, show, setNow, evalPoint, loadPointTerrain, ensureRadars, radarsReady,
     isBusy: () => pending !== shown,
     set(options) {
       Object.assign(ui, options);

@@ -1,12 +1,12 @@
 /* ==========================================================================
-   METFS NOW & METFS 30 M — hesap motoru (DOM kullanmaz).
-   İstasyon analizi, radar görüntüsü çözme, UKMO model alanları ve 30 m arazi
+   METFS — hesap motoru (DOM kullanmaz).
+   İstasyon analizi, radar görüntüsü çözme ve 30 m arazi
    üzerinde fizik çekirdeği. Çizim işçileri karoları, sayfa ise tek noktaları
    (üzerine gelme değeri, nokta kartı) bu dosyayla hesaplar.
    ========================================================================== */
 
 self.METFS_ENGINE = (function () {
-  const { PrecipTypeCode, KOCAELI, TURKEY, build: buildScale } = self.METFS_SCALES;
+  const { PrecipTypeCode, TURKEY, build: buildScale } = self.METFS_SCALES;
 
   // ---- Atmospheric Physics Helpers ----
   function calcDewpoint(tC, rh) {
@@ -346,7 +346,7 @@ self.METFS_ENGINE = (function () {
   }
 
   // ========================================================================
-  // METFS NOW: Sea-level reduced Barnes Analysis Grid (for 1 cm downscaling)
+  // METFS: Sea-level reduced Barnes Analysis Grid (for 1 cm downscaling)
   // ========================================================================
   /**
    * Computes true local vertical atmospheric lapse rates (dT/dz, dTd/dz) from
@@ -965,9 +965,10 @@ self.METFS_ENGINE = (function () {
         } else if (hCnt > 0) {
           let sw = 0, sy = 0;
           for (let k = 0; k < hCnt; k++) { sw += nbW0[k]; sy += nbW0[k] * nbY[k]; }
-          depC = sw > 0 ? Math.max(0, sy / sw) : Math.max(0, nbRef[0].dep);
+          depC = sw > 0 ? Math.max(0, sy / sw) : depC;
         } else {
-          depC = Math.max(0, nbRef[0].dep);
+          const o = nbRef.slice(0, nCnt).find(o => o.hasHum); // yakında nem ölçen yoksa varsayılan fark kalır
+          if (o) depC = Math.max(0, o.dep);
         }
 
         const tdC = tC - depC;
@@ -1042,7 +1043,7 @@ self.METFS_ENGINE = (function () {
   }
 
   // ========================================================================
-  // GÜNEŞ KONUMU + METFS 30 M MODEL VERİSİ (UKMO 10 km, 9×11 nokta, 169 saat)
+  // GÜNEŞ KONUMU
   // ========================================================================
   function calcSolarParams(epochSec, latDeg, lonDeg) {
     const dayOfYear = Math.floor((epochSec % 31556952) / 86400) + 1;
@@ -1058,104 +1059,6 @@ self.METFS_ENGINE = (function () {
   }
 
   let now = null;  // { nx, ny, f: {alan: Float32Array}, t0Col, sun }
-  let fc = null;   // { u: çözülmüş model dosyası, nowRef, biasT, biasTd, snow, hours: saat → alanlar }
-
-  /** Izgaradan tek nokta (yalnız başlangıç sapması için; harita çekirdeği düğümlerle çalışır). */
-  function sampleNow(name, lat, lon) {
-    const d = TURKEY, { nx, ny, f } = now, a = f[name];
-    const fy = Math.max(0, Math.min(ny - 1, ((d.LAT_MAX - lat) / (d.LAT_MAX - d.LAT_MIN)) * (ny - 1)));
-    const fx = Math.max(0, Math.min(nx - 1, ((lon - d.LON_MIN) / (d.LON_MAX - d.LON_MIN)) * (nx - 1)));
-    const j = Math.min(ny - 2, Math.floor(fy)), i = Math.min(nx - 2, Math.floor(fx)), ty = fy - j, tx = fx - i, o = j * nx + i;
-    return (a[o] * (1 - tx) + a[o + 1] * tx) * (1 - ty) + (a[o + nx] * (1 - tx) + a[o + nx + 1] * tx) * ty;
-  }
-
-  /** Başlangıç sapması ve kar örtüsü (tek işçide hesaplanır, sonuç hepsine dağıtılır). */
-  function deriveForecast(u, nowRef) {
-    const N = u.rows * u.cols, H = u.hours, d = KOCAELI, v = u.v;
-    const biasT = new Float32Array(N), biasTd = new Float32Array(N), initSnowCm = new Float32Array(N);
-    // Canlı MGM/METAR analizine göre başlangıç sapması (0..12 saatte sönümlenir)
-    if (now) {
-      for (let k = 0; k < N; k++) {
-        const la = d.LAT_MAX - (Math.floor(k / u.cols) / (u.rows - 1)) * (d.LAT_MAX - d.LAT_MIN);
-        const lo = d.LON_MIN + ((k % u.cols) / (u.cols - 1)) * (d.LON_MAX - d.LON_MIN), el = u.elev[k];
-        const ukT = v.temperature_2m[nowRef * N + k], ukTd = v.dew_point_2m[nowRef * N + k];
-        const lim = x => (Number.isFinite(x) ? Math.max(-4.5, Math.min(4.5, x)) : 0);
-        biasT[k] = lim(sampleNow('T_SL', la, lo) + sampleNow('T_LAPSE', la, lo) * el - ukT);
-        biasTd[k] = lim(sampleNow('TD_SL', la, lo) + sampleNow('TD_LAPSE', la, lo) * el - ukTd);
-        const sn = sampleNow('SNOW_DEPTH', la, lo), snW = sampleNow('SNOW_W', la, lo);
-        const snElev = snW > 0.01 ? sampleNow('SNOW_ELEV', la, lo) / snW : 9999;
-        if (sn >= 0.5 && el >= snElev - 200) initSnowCm[k] = sn;
-      }
-    }
-
-    // Anderson (1976) + Hock (2003) kar örtüsü: su eşdeğeri + sıkışma + erime, saat saat ileri
-    const snow = new Float32Array(H * N), or = (x, dflt) => (Number.isNaN(x) ? dflt : x);
-    for (let k = 0; k < N; k++) {
-      let swe = initSnowCm[k] > 0.2 ? initSnowCm[k] * 1.65 : 0, rho = 165; // mm su, kg/m³
-      for (let h = 0; h < H; h++) {
-        const o = h * N + k, t2 = or(v.temperature_2m[o], 8), tw = calcWetBulb(t2, or(v.relative_humidity_2m[o], 70));
-        const pMm = or(v.precipitation[o], 0), sfCm = or(v.snowfall[o], 0), cld = or(v.cloud_cover[o], 50) * 0.01;
-        let newSwe = 0;
-        if (pMm >= 0.03 && tw <= 1.8) newSwe = Math.max(pMm * (tw <= 0.35 ? 1 : Math.max(0, Math.min(1, (1.85 - tw) / 1.5))), sfCm);
-        else if (sfCm > 0.02 && tw <= 2.0) newSwe = sfCm;
-        const rainMm = Math.max(0, pMm - newSwe), top = swe + newSwe;
-        if (top > 0.01) {
-          const newRho = Math.max(50, Math.min(220, 1000 / Math.max(5.5, Math.min(20, 10.5 - tw * 0.75))));
-          rho = Math.min(420, ((swe * rho + newSwe * newRho) / top) * 1.004);
-          const clearSky = Math.max(0.25, 1 - 0.75 * cld * cld * cld);
-          const melt = (t2 > 0.35 && tw > -0.15 ? (0.075 + 0.065 * clearSky) * (t2 - 0.25) : 0) + (t2 > 0.35 ? 0.0125 * rainMm * t2 : 0);
-          swe = Math.max(0, top - melt);
-          snow[o] = swe > 0.01 ? (swe / rho) * 100 : 0;
-        } else swe = 0;
-      }
-    }
-    return { biasT, biasTd, snow };
-  }
-
-  const HOUR_FIELDS = ['ELEV', 'T_RAW', 'T_SL', 'TD_SL', 'TD_LAPSE', 'LAPSE_LOW', 'LAPSE_MID', 'T925', 'RH925', 'GH925', 'T850', 'RH850', 'GH850',
-    'T700', 'RH700', 'GH700', 'T500', 'K_INDEX', 'TOTAL_TOTALS', 'SHEAR_06', 'CLOUD_COVER', 'CLOUD_LOW', 'CLOUD_MID', 'CLOUD_HIGH',
-    'WIND_U', 'WIND_V', 'WIND_GUST', 'PRECIPITATION', 'SNOW_ACCUM', 'CAPE', 'FOG', 'MSLP'];
-
-  /** Bir saatin model noktalarındaki alanları (deniz seviyesine indirgenmiş + üst seviyelerden türetilmiş). */
-  function hourFields(h) {
-    let s = fc.hours.get(h);
-    if (s) return s;
-    const { u, nowRef } = fc, N = u.rows * u.cols, v = u.v, f = {};
-    for (const n of HOUR_FIELDS) f[n] = new Float32Array(N);
-    const dt = Math.abs(h - nowRef), wNow = dt <= 12 ? Math.exp(-dt / 6) : 0;
-    const at = (name, k, dflt) => { const x = v[name][h * N + k]; return Number.isNaN(x) ? dflt : x; };
-    for (let k = 0; k < N; k++) {
-      const el = u.elev[k];
-      const t = at('temperature_2m', k, 10) + wNow * fc.biasT[k];
-      const td = Math.min(t, at('dew_point_2m', k, t - 4) + wNow * fc.biasTd[k]);
-      const rh2 = at('relative_humidity_2m', k, 75), w = at('wind_speed_10m', k, 5), wd = (at('wind_direction_10m', k, 0) * Math.PI) / 180;
-      const u10 = -w * Math.sin(wd), v10 = -w * Math.cos(wd);
-      const t925 = at('temperature_925hPa', k, t - 4.5), rh925 = at('relative_humidity_925hPa', k, 75), gh925 = at('geopotential_height_925hPa', k, 780);
-      const t850 = at('temperature_850hPa', k, t - 8.5), rh850 = at('relative_humidity_850hPa', k, 75), gh850 = at('geopotential_height_850hPa', k, 1460);
-      const t700 = at('temperature_700hPa', k, t - 17.5), rh700 = at('relative_humidity_700hPa', k, 65), gh700 = at('geopotential_height_700hPa', k, 3000);
-      const t500 = at('temperature_500hPa', k, t - 33), w5 = at('wind_speed_500hPa', k, 30) / 3.6, wd5 = (at('wind_direction_500hPa', k, 260) * Math.PI) / 180;
-      const lLow = Math.max(-0.0096, Math.min(-0.0032, (t850 - t925) / Math.max(450, gh850 - gh925)));
-      const lMid = Math.max(-0.0098, Math.min(-0.0035, (t700 - t850) / Math.max(800, gh700 - gh850)));
-      const td925 = calcDewpoint(t925, rh925), td850 = calcDewpoint(t850, rh850), td700 = calcDewpoint(t700, rh700);
-      const tdUp = Math.max(-0.0082, Math.min(-0.0015, (td850 - td925) / Math.max(450, gh850 - gh925)));
-      const tdRh = -(0.0020 + 0.0038 * Math.pow(Math.max(0, Math.min(1, rh2 / 100)), 1.5));
-      const tdL = Math.max(-0.0075, Math.min(-0.0018, 0.55 * tdRh + 0.45 * tdUp));
-      f.ELEV[k] = el; f.T_RAW[k] = t; f.T_SL[k] = t - lLow * el; f.TD_SL[k] = td - tdL * el; f.TD_LAPSE[k] = tdL;
-      f.LAPSE_LOW[k] = lLow; f.LAPSE_MID[k] = lMid;
-      f.T925[k] = t925; f.RH925[k] = rh925; f.GH925[k] = gh925; f.T850[k] = t850; f.RH850[k] = rh850; f.GH850[k] = gh850;
-      f.T700[k] = t700; f.RH700[k] = rh700; f.GH700[k] = gh700; f.T500[k] = t500;
-      f.K_INDEX[k] = (t850 - t500) + td850 - (t700 - td700);
-      f.TOTAL_TOTALS[k] = (t850 - t500) + (td850 - t500);
-      f.SHEAR_06[k] = Math.hypot(-w5 * Math.sin(wd5) - u10 / 3.6, -w5 * Math.cos(wd5) - v10 / 3.6);
-      f.CLOUD_COVER[k] = at('cloud_cover', k, 0); f.CLOUD_LOW[k] = at('cloud_cover_low', k, 0); f.CLOUD_MID[k] = at('cloud_cover_mid', k, 0); f.CLOUD_HIGH[k] = at('cloud_cover_high', k, 0);
-      f.WIND_U[k] = u10; f.WIND_V[k] = v10; f.WIND_GUST[k] = at('wind_gusts_10m', k, 0);
-      f.PRECIPITATION[k] = at('precipitation', k, 0); f.SNOW_ACCUM[k] = fc.snow[h * N + k]; f.CAPE[k] = at('cape', k, 0);
-      f.FOG[k] = at('visibility', k, 24000) || 24000; f.MSLP[k] = at('pressure_msl', k, 1015) || 1015;
-    }
-    s = { nx: u.cols, ny: u.rows, f, sun: calcSolarParams(u.t0 + h * 3600, 40.40, 29.22) };
-    fc.hours.set(h, s);
-    return s;
-  }
 
   // ========================================================================
   // ÇİZİM ÇEKİRDEĞİ: 30 m arazi üzerinde fizik, piksel satırı satır satır.
@@ -1629,9 +1532,9 @@ self.METFS_ENGINE = (function () {
    * win = {a: Uint16Array (0,1 m), w, h, x0, y0, k}; k = piksel başına arazi hücresi.
    */
   function begin({ isNow, hour, S, ox, oy, w, h, win }) {
-    const src = isNow ? now : fc && hourFields(hour);
+    const src = now;
     if (!src) return false;
-    const d = isNow ? TURKEY : KOCAELI, dLon = (d.LON_MAX - d.LON_MIN) / (src.nx - 1), px = (dLon / 360) * S;
+    const d = TURKEY, dLon = (d.LON_MAX - d.LON_MIN) / (src.nx - 1), px = (dLon / 360) * S;
     const M = w === 1 ? 1 : px >= 16 ? 8 : px >= 8 ? 4 : px >= 4 ? 2 : 1;
     const gx = new Float64Array(Math.ceil(w / M) + 1), gy = new Float64Array(Math.ceil(h / M) + 1);
     const latOf = y => (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / S))) * 180) / Math.PI;
@@ -1792,11 +1695,11 @@ self.METFS_ENGINE = (function () {
   }
 
   return {
-    TILE, analyseStations, decodeRadar, deriveForecast, radarSitesFor, renderTile, evalPoint, kernelOptions,
+    TILE, analyseStations, decodeRadar, radarSitesFor, renderTile, evalPoint, kernelOptions,
     setNow(data, epochSec) { now = { ...data, sun: calcSolarParams(epochSec, (TURKEY.LAT_MIN + TURKEY.LAT_MAX) / 2, (TURKEY.LON_MIN + TURKEY.LON_MAX) / 2) }; },
     setRadar(site, map) { if (map) radars.set(site, map); else radars.delete(site); },
     /** f = { u: çözülmüş model dosyası, nowRef, biasT, biasTd, snow } */
-    setForecast(f) { fc = { ...f, hours: new Map() }; }
+
   };
 })();
 if (typeof module !== 'undefined') module.exports = self.METFS_ENGINE;

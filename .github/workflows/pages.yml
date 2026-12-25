@@ -38,7 +38,7 @@ jobs:
 
       - name: Canlı veriyi data dalından al
         run: |
-          # Canlı dosyalar (now.bin, ukmo.bin, radar/ ...) main'de tutulmuyor; senkron döngüsü bunları `data` dalına yazıyor
+          # Canlı dosyalar (now.bin, radar/ ...) main'de tutulmuyor; senkron döngüsü bunları `data` dalına yazıyor
           if git fetch --quiet --depth 1 origin data; then
             git archive FETCH_HEAD data | tar -x
             echo "Canlı veri: $(git log -1 --format=%s FETCH_HEAD)"

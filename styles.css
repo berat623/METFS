@@ -1,5 +1,5 @@
 /* ==========================================================================
-   METFS NOW & METFS 30 M — arayüz stilleri (Material 3 mavi palet + Poppins).
+   METFS — arayüz stilleri (Material 3 mavi palet + Poppins).
    Harita üstünde bulanıklık/filtre kullanılmaz: kaydırırken ekran kartını yorar.
    ========================================================================== */
 
@@ -137,8 +137,7 @@ button, input {
 }
 .weather-decor { transition: opacity 0.12s linear; }
 
-.model-outline { display: none; }
-body.is-forecast-mode .model-outline { display: block; }
+
 
 .map-pin {
   border: 2px solid rgba(11, 87, 208, 0.48);
@@ -205,30 +204,20 @@ body.is-forecast-mode .model-outline { display: block; }
 }
 .chip-scroll::-webkit-scrollbar { display: none; }
 
-.mode-btn {
+.brand {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 8px 9px 8px 12px;
-  border: none;
+  padding: 8px 12px;
   border-radius: 14px;
-  background: var(--primary);
-  color: var(--on-primary);
+  background: var(--now-teal);
+  color: #FFFFFF;
   font-size: 14px;
   font-weight: 600;
   line-height: 20px;
   white-space: nowrap;
   flex-shrink: 0;
-  cursor: pointer;
   box-shadow: var(--shadow-3);
-  transition: transform 0.12s ease;
 }
-.mode-btn.is-now {
-  background: var(--now-teal);
-  color: #FFFFFF;
-}
-.mode-btn:active { transform: scale(0.96); }
-.mode-btn .icon { font-size: 17px; }
 
 .layer-chip {
   height: 36px;
@@ -413,12 +402,11 @@ html.dark-theme .layer-chip.selected { border-color: rgba(168, 199, 250, 0.5); }
     white-space: nowrap;
     font-size: 11.5px;
   }
-  body.is-forecast-mode .legend-card.is-categorical { bottom: 146px; }
   body.point-open .legend-card.is-categorical { display: none; }
 }
 
 /* ==========================================================================
-   4. ALT BÖLÜM: NOKTA KARTI + SAAT KAYDIRICISI
+   4. ALT BÖLÜM: NOKTA KARTI
    ========================================================================== */
 .bottom-stack {
   position: fixed;
@@ -517,70 +505,6 @@ html.dark-theme .layer-chip.selected { border-color: rgba(168, 199, 250, 0.5); }
   line-height: 19px;
 }
 
-.bottom-card {
-  pointer-events: auto;
-  background: var(--surface-96);
-  border-radius: 24px;
-  box-shadow: var(--shadow-5);
-  padding: 10px 16px;
-}
-.forecast-top-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 4px;
-}
-.forecast-time-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.play-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  border: none;
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.play-btn .icon { font-size: 22px; }
-.time-main {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--on-surface);
-  line-height: 19px;
-}
-.time-rel {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--on-surface-variant);
-  line-height: 14px;
-}
-.hour-badge {
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-  font-size: 13px;
-  font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 10px;
-  white-space: nowrap;
-}
-.slider-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.slider-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--on-surface-variant);
-}
 .slider-val {
   width: 36px;
   text-align: right;
@@ -856,7 +780,7 @@ input[type="checkbox"].m3-switch:checked::after {
   .chip-bar-wrap { padding: 0; }
   .chip-scroll { gap: 6px; padding: 2px 10px 4px; }
   .chip-arrow-btn.visible { display: none; }
-  .mode-btn {
+  .brand {
     height: 34px;
     padding: 0 9px 0 10px;
     font-size: 12.5px;
@@ -899,7 +823,6 @@ input[type="checkbox"].m3-switch:checked::after {
     padding: 0;
   }
   .legend-card.is-categorical .legend-cat-item { font-size: 10.5px; }
-  body.is-forecast-mode .legend-card.is-categorical { bottom: calc(136px + env(safe-area-inset-bottom, 0px)); }
   body.point-open .legend-card,
   body.point-open .right-fabs { display: none; }
 
@@ -913,7 +836,6 @@ input[type="checkbox"].m3-switch:checked::after {
     padding: 8px 12px 12px;
     max-height: 54dvh;
   }
-  .bottom-card { border-radius: 20px; padding: 8px 12px; }
   .metric-row { gap: 5px; margin-bottom: 5px; }
   .metric-cell {
     background: var(--surface-container-low);

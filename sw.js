@@ -1,9 +1,9 @@
 /* METFS servis işçisi
    - Kod, stil, yazı tipi, resim: adresinde sürüm taşır, içeriği değişmez → cihazdan anında açılır.
    - Sayfa ve canlı analiz: önce ağ (her zaman güncel), bağlantı yoksa en son görülen kopya.
-   - 30 m arazi ve model dosyasını js/worker.js kendi deposunda saklar, buraya uğramazlar.
+   - 30 m arazi dosyalarını js/worker.js kendi deposunda saklar, buraya uğramazlar.
    Yayında scripts/build-site.sh sürüm adını yerine koyar. */
-const CACHE = 'metfs-web-__V__', KEEP = [CACHE, 'metfs-model', 'metfs-arazi'];
+const CACHE = 'metfs-web-__V__', KEEP = [CACHE, 'metfs-arazi'];
 const PAGE = './', LIVE = 'data/now.bin';
 const SHELL = [
   PAGE, 'styles.css?v=__V__', 'manifest.webmanifest', 'assets/icon.png',

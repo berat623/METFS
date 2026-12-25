@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#CD0100">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>METFS 30 M — METFS NOW</title>
+  <title>METFS</title>
   <script>
     // Canlı gözlemler, sayfanın geri kalanı inerken istenmeye başlar
     window.METFS_BOOT = fetch('data/now.bin?t=' + Date.now(), { cache: 'no-store' });
@@ -43,9 +43,6 @@
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-left" viewBox="0 0 24 24"><path d="M15.41 16.59 10.83 12l4.58-4.59L14 6l-6 6 6 6z"/></symbol>
     <symbol id="i-right" viewBox="0 0 24 24"><path d="M8.59 16.59 13.17 12 8.59 7.41 10 6l6 6-6 6z"/></symbol>
-    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M6.99 11 3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z"/></symbol>
-    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
-    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
     <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 2c-5.33 4.55-8 8.48-8 11.8 0 4.98 3.8 8.2 8 8.2s8-3.22 8-8.2c0-3.32-2.67-7.25-8-11.8z"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61zM12 15.6A3.61 3.61 0 0 1 8.4 12c0-1.98 1.62-3.6 3.6-3.6s3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></symbol>
@@ -60,15 +57,12 @@
   </main>
   <div id="busy-bar" class="busy-bar"></div>
 
-  <!-- 3. Mod düğmesi ve katmanlar -->
+  <!-- 3. Ad ve katmanlar -->
   <header id="top-chrome" class="top-chrome">
     <div class="chip-bar-wrap">
       <button id="chip-arrow-left" class="chip-arrow-btn" aria-label="Önceki katmanlar"><svg class="icon"><use href="#i-left"/></svg></button>
       <div id="chip-scroll" class="chip-scroll">
-        <button id="mode-toggle-btn" class="mode-btn is-now" title="METFS NOW ↔ METFS 30 M">
-          <span id="mode-btn-text">METFS NOW</span>
-          <svg class="icon"><use href="#i-swap"/></svg>
-        </button>
+        <div class="brand">METFS</div>
         <div id="layer-chips-host" style="display:contents"></div>
       </div>
       <button id="chip-arrow-right" class="chip-arrow-btn" aria-label="Sonraki katmanlar"><svg class="icon"><use href="#i-right"/></svg></button>
@@ -84,35 +78,16 @@
 
   <aside id="legend-card" class="legend-card hidden"></aside>
 
-  <!-- 4. Nokta kartı ve METFS 30 M saat kaydırıcısı -->
+  <!-- 4. Nokta kartı -->
   <section id="bottom-stack" class="bottom-stack">
     <div id="point-card" class="point-card hidden"></div>
-    <div id="forecast-bottom-card" class="bottom-card hidden">
-      <div class="forecast-top-row">
-        <div class="forecast-time-left">
-          <button id="btn-play" class="play-btn" aria-label="Oynat / Duraklat"><svg class="icon"><use href="#i-play"/></svg></button>
-          <div>
-            <div id="fc-time-main" class="time-main">--:--</div>
-            <div id="fc-time-rel" class="time-rel">Güncel saat</div>
-            <div id="fc-run-info" class="time-rel"></div>
-          </div>
-        </div>
-        <div id="fc-hour-badge" class="hour-badge">+0s / 7g</div>
-      </div>
-      <input id="fc-hour-slider" class="m3-slider" type="range" min="0" max="168" step="1" value="0" aria-label="Tahmin saati">
-      <label class="slider-row">
-        <span class="slider-label">Opaklık</span>
-        <input id="fc-opacity-slider" class="m3-slider" type="range" min="0" max="100" value="76">
-        <span id="fc-opacity-val" class="slider-val">%76</span>
-      </label>
-    </div>
   </section>
 
   <!-- 5. Açılış / hata perdesi -->
   <div id="loading-overlay" class="loading-overlay">
     <div class="loading-card">
       <div class="loading-icon-circle"><svg class="icon"><use href="#i-drop"/></svg></div>
-      <div id="loading-title" class="loading-title">METFS NOW</div>
+      <div id="loading-title" class="loading-title">METFS</div>
       <div id="loading-sub" class="loading-sub">Canlı veriler indiriliyor</div>
       <div id="loading-track" class="loading-track"><div id="loading-fill" class="loading-fill"></div></div>
       <div id="loading-pct" class="loading-pct">%10</div>
@@ -169,7 +144,7 @@
         </label>
         <p class="sources">
           Harita: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> katkıcıları ·
-          Model: UKMO 10 km, <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> · Gözlem ve radar: MGM, METAR, WeatherXM, Sensor.Community<br>
+          Gözlem ve radar: MGM, METAR, WeatherXM, Sensor.Community<br>
           Arazi (Marmara, 30 m): produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved · Diğer bölgeler: AWS Terrain Tiles
         </p>
       </div>

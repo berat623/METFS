@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-METFS NOW — Türkiye geneli canlı gözlem + Bölgesel MAX Radar toplayıcı.
+METFS — Türkiye geneli canlı gözlem + Bölgesel MAX Radar toplayıcı.
 Kaynaklar: MGM 81 il tüm otomatik istasyonlar, METAR, ve bölgesel MAX radarlar
 (ist, brs, blk, izm, mgl, ant, zng, smn, trb, erz, krm, svs — Türkiye kompozit KULLANILMAZ).
 """
@@ -24,8 +24,6 @@ MGM_META_GZ = os.path.join(DATA_DIR, "mgm_istasyonlar.json.gz")
 OUT_JSON = os.path.join(DATA_DIR, "now.json")
 BIAS_JSON = os.path.join(DATA_DIR, "station_bias.json")
 NOW_BIN = os.path.join(DATA_DIR, "now.bin")
-UKMO_BIN = os.path.join(DATA_DIR, "ukmo.bin")
-UKMO_PARTIAL = os.path.join(DATA_DIR, "ukmo_partial.json")
 PWS_ELEV_JSON = os.path.join(DATA_DIR, "pws_elev_cache.json")
 PWS_WXM_CACHE_JSON = os.path.join(DATA_DIR, "pws_wxm_cache.json")
 PACKER = os.path.join(ROOT, "scripts", "pack-data.js")
@@ -1138,139 +1136,6 @@ def pack_data(*args):
     return res.returncode == 0
 
 
-def ukmo_bin_run():
-    """Eldeki data/ukmo.bin hangi koşudan? → (koşu başlangıcı, yayına giriş zamanı)"""
-    try:
-        with open(UKMO_BIN, "rb") as f:
-            magic, _rows, _cols, _hours, _t0, run_init, run_avail, _updated = struct.unpack("<IBBHIIII", f.read(24))
-        return (run_init, run_avail) if magic == 0x314D4B55 else (0, 0)
-    except Exception:
-        return (0, 0)
-
-
-def sync_ukmo_grid():
-    """
-    Open-Meteo UKMO 10 km deterministik modelinin en son koşusunu (00Z/06Z/12Z/18Z) meta.json üzerinden
-    izler; yeni koşu çıktığında 9x11 (99 nokta) ızgarayı bir kez indirir ve kayıpsız sıkıştırıp
-    data/ukmo.bin olarak yazar. Ziyaretçiler yalnızca bu dosyayı indirir, Open-Meteo sınırına takılmaz.
-    """
-    meta_url = "https://api.open-meteo.com/data/ukmo_global_deterministic_10km/static/meta.json"
-    raw_meta = http_get(meta_url, timeout=15)
-    if not raw_meta:
-        return "meta-skip"
-    try:
-        meta = json.loads(raw_meta.decode("utf-8"))
-    except Exception:
-        return "meta-parse-err"
-
-    run_avail = int(meta.get("last_run_availability_time") or 0)
-    run_init = int(meta.get("last_run_initialisation_time") or 0)
-    cur_init, cur_avail = ukmo_bin_run()
-    if run_init > 0 and cur_init == run_init and run_avail - cur_avail < 1800:
-        return f"up-to-date(init={run_init})"
-
-    rows, cols = 9, 11
-    lat_min, lat_max = 39.55, 41.25
-    lon_min, lon_max = 28.05, 30.40
-    lats, lons = [], []
-    for j in range(rows):
-        la = lat_max - (j / (rows - 1)) * (lat_max - lat_min)
-        for i in range(cols):
-            lo = lon_min + (i / (cols - 1)) * (lon_max - lon_min)
-            lats.append(f"{la:.3f}")
-            lons.append(f"{lo:.3f}")
-
-    # Haritanın kullandığı değişkenler; js/codec.js içindeki UKMO_VARS ile aynı olmalı
-    vars_str = ",".join([
-        "pressure_msl", "temperature_2m", "relative_humidity_2m", "dew_point_2m",
-        "temperature_925hPa", "geopotential_height_925hPa", "temperature_850hPa", "geopotential_height_850hPa",
-        "temperature_700hPa", "geopotential_height_700hPa", "temperature_500hPa",
-        "relative_humidity_925hPa", "relative_humidity_850hPa", "relative_humidity_700hPa",
-        "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high", "cloud_cover", "visibility",
-        "wind_speed_10m", "wind_gusts_10m", "wind_direction_10m", "wind_speed_500hPa", "wind_direction_500hPa",
-        "precipitation", "snowfall", "cape"
-    ])
-
-    # Yarım kalan indirme sonraki turda kaldığı yerden sürer (429/zaman aşımında baştan başlamaz)
-    all_pts = []
-    chunk_size = cols
-    partial_key = [vars_str, run_init, run_avail]
-    try:
-        with open(UKMO_PARTIAL, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        if saved.get("key") == partial_key:
-            all_pts = saved["points"]
-    except Exception:
-        pass
-    for c0 in range(len(all_pts), len(lats), chunk_size):
-        la_s = ",".join(lats[c0:c0 + chunk_size])
-        lo_s = ",".join(lons[c0:c0 + chunk_size])
-        url = (
-            f"https://api.open-meteo.com/v1/forecast?latitude={la_s}&longitude={lo_s}"
-            f"&hourly={vars_str}&models=ukmo_global_deterministic_10km"
-            f"&forecast_days=8&timezone=UTC&timeformat=unixtime"
-        )
-        raw_chunk = None
-        last_err = ""
-        for attempt in range(2):
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": UA})
-                with urllib.request.urlopen(req, timeout=25) as resp:
-                    raw_chunk = resp.read()
-                break
-            except Exception as exc:
-                last_err = str(exc)
-                if attempt == 0:
-                    time.sleep(2.5)
-        if not raw_chunk:
-            print(f"UKMO chunk={c0} hata: {last_err}")
-            return f"fetch-failed(chunk={c0})"
-        try:
-            parsed = json.loads(raw_chunk.decode("utf-8"))
-        except Exception:
-            return "json-failed"
-        arr = parsed if isinstance(parsed, list) else [parsed]
-        if len(arr) != chunk_size:
-            return f"chunk-incomplete({len(arr)})"
-        all_pts.extend(arr)
-        with open(UKMO_PARTIAL, "w", encoding="utf-8") as f:
-            json.dump({"key": partial_key, "points": all_pts}, f)
-        if c0 + chunk_size < len(lats):
-            time.sleep(2.2)
-
-    if len(all_pts) != rows * cols:
-        return f"incomplete({len(all_pts)})"
-
-    # Koşunun ulaşmadığı son saatler atılır (UKMO ufku 169 saat); değerler yuvarlanmadan paketlenir
-    t0 = all_pts[0].get("hourly", {}).get("temperature_2m", [])
-    valid_h = 0
-    for h_i, v in enumerate(t0):
-        if v is not None:
-            valid_h = h_i + 1
-    max_h = max(24, min(169, valid_h))
-    model = {
-        "rows": rows,
-        "cols": cols,
-        "runInitSec": run_init,
-        "runAvailSec": run_avail,
-        "updatedEpochSec": int(time.time()),
-        "time": all_pts[0]["hourly"]["time"][:max_h],
-        "points": [
-            {"elevation": p.get("elevation"), "hourly": {k: v[:max_h] for k, v in p["hourly"].items() if k != "time"}}
-            for p in all_pts
-        ],
-    }
-    full = UKMO_PARTIAL + ".tmp"
-    with open(full, "w", encoding="utf-8") as f:
-        json.dump(model, f, separators=(",", ":"))
-    packed = pack_data("ukmo", full)
-    os.remove(full)
-    if not packed:
-        return "pack-failed"  # indirilen noktalar durur, sonraki turda yalnızca paketleme yinelenir
-    os.remove(UKMO_PARTIAL)
-    return f"updated(pts={len(all_pts)},h={max_h},init={run_init})"
-
-
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     meta = load_mgm_meta()
@@ -1317,13 +1182,12 @@ def main():
             os.remove(NOW_BIN)
     else:
         print("Uyari: Hic gozlem alinamadi, mevcut dosya korundu.")
-    ukmo_status = sync_ukmo_grid()
     if all_obs:
         print(
-            f"METFS NOW guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, "
+            f"METFS guncellendi: MGM={len(mgm_obs)}, METAR={len(metar_obs)}, "
             f"WXM={len(wxm_obs)}, SC={len(sc_obs)}, Netatmo={len(netatmo_obs)}, Davis={len(davis_obs)}, "
             f"Ecowitt={len(ecowitt_obs)}, Ambient={len(ambient_obs)}, "
-            f"KalmanBias={bias_n}, UKMO={ukmo_status}, MAX Radarlar={radars}"
+            f"KalmanBias={bias_n}, MAX Radarlar={radars}"
         )
 
 

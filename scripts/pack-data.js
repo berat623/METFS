@@ -2,7 +2,6 @@
 /**
  * Sunucu tarafı paketleyici (metnow-sync.py çağırır): tarayıcının indireceği küçük dosyaları üretir.
  *   node scripts/pack-data.js now                  data/now.json    → data/now.bin (hazır Türkiye analizi) + data/places.json
- *   node scripts/pack-data.js ukmo <model.json>    Open-Meteo yanıtı → data/ukmo.bin (kayıpsız)
  * Hesap ve kodlama siteyle aynı dosyalardan gelir (js/engine.js, js/codec.js). Her dosya yazılmadan önce
  * geri açılıp kaynağıyla karşılaştırılır; uyuşmazsa hata kodu döner ve eldeki dosya değişmez.
  */
@@ -33,24 +32,10 @@ function packNow() {
   write('places.json', JSON.stringify([...places.values()].sort((a, b) => (a[0] < b[0] ? -1 : 1))));
 }
 
-function packUkmo(file) {
-  const src = readJson(file), hourly = {};
-  for (const name of codec.UKMO_VARS) hourly[name] = src.points.map(p => p.hourly[name]);
-  const bin = codec.packUkmo({ ...src, elevation: src.points.map(p => p.elevation || 0), hourly }), back = codec.unpackUkmo(bin), n = src.points.length;
-  for (const name of codec.UKMO_VARS) {
-    hourly[name].forEach((row, p) => src.time.forEach((_, h) => {
-      const v = row[h], q = back.v[name][h * n + p], same = v === 360 && name.includes('direction') ? q === 0 : Math.abs(v - q) <= 1e-4 + Math.abs(v) * 1e-6;
-      check(v == null ? Number.isNaN(q) : same, `${name} nokta ${p} saat ${h}: ${v} → ${q}`);
-    }));
-  }
-  write('ukmo.bin', bin);
-}
-
-const [, , what, file] = process.argv;
+const [, , what] = process.argv;
 try {
   if (what === 'now') packNow();
-  else if (what === 'ukmo' && file) packUkmo(file);
-  else throw new Error('Kullanım: pack-data.js now | ukmo <model.json>');
+  else throw new Error('Kullanım: pack-data.js now');
 } catch (err) {
   console.error(String(err.stack || err).split('\n').slice(0, 3).join('\n'));
   process.exit(1);

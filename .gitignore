@@ -15,7 +15,4 @@ data/now.json
 data/now.bin
 data/places.json
 data/station_bias.json
-data/ukmo.bin
-data/ukmo_grid.json
-data/ukmo_partial.json
 data/radar/
